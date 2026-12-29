@@ -1,0 +1,27 @@
+name: dimbledime
+services:
+  dimbledime:
+    build: .
+    image: dimbledime:0.8.1
+    container_name: dimbledime
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${HOST_PORT:-8420}:8420"
+    environment:
+      TZ: ${TZ:-UTC}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
+      SETUP_CODE: ${SETUP_CODE:-}
+    volumes:
+      - ${DATA_PATH:?Set DATA_PATH in .env. Copy .env.example to start.}:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 100
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+volumes:
+  data:

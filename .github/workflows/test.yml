@@ -1,0 +1,78 @@
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm test
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refuses to run without DATA_PATH
+        run: |
+          if out=$(docker compose config -q 2>&1); then echo "compose accepted a missing DATA_PATH"; exit 1; fi
+          echo "$out" | grep -q 'Set DATA_PATH in .env'
+      - name: Cloudflare setup is valid and publishes no port
+        env: { DATA_PATH: data, PUBLIC_URL: "https://jars.example.com", CLOUDFLARED_IMAGE: "example/none:1", TUNNEL_TOKEN: not-a-real-token }
+        run: |
+          docker compose -f compose.yml -f compose.cloudflare.yml config > /tmp/cf.yml
+          if grep -q 'published:' /tmp/cf.yml; then echo "a port is published"; exit 1; fi
+          grep -q 'CLIENT_IP_HEADER: CF-Connecting-IP' /tmp/cf.yml
+      - name: Build and start with a data folder
+        run: |
+          sudo install -d -o 1000 -g 1000 -m 700 /tmp/data
+          sed 's#^DATA_PATH=.*#DATA_PATH=/tmp/data#' .env.example > .env
+          chmod -R go= src public package.json # files private to one account must still work in the image
+          docker compose up -d --build --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8420/health
+          docker compose exec -T dimbledime node --version
+          sudo test -s /tmp/data/dimbledime.db
+      - name: Restart keeps working
+        run: |
+          docker compose restart
+          docker compose up -d --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8420/health
+      - name: Backup and restore commands in the guide work
+        run: |
+          api() { curl -fsS -H 'content-type: application/json' -d "$2" "http://127.0.0.1:8420/api/$1"; }
+          code=$(docker compose logs --no-log-prefix dimbledime | sed -n 's/.*setup code: //p' | tail -1)
+          api setup "{\"code\":\"$code\",\"name\":\"Sam\",\"username\":\"sam\",\"password\":\"before the backup\"}"
+          docker compose exec -T dimbledime sh -c 'rm -f /data/snapshots/*.db'
+          docker compose restart
+          docker compose up -d --wait --wait-timeout 90
+          for i in 1 2; do grep -m1 -o 'docker compose cp dimbledime:.*' docs/care.md | sh; done
+          test ! -e my-backups/snapshots # a second backup lands beside the first, not inside it
+          docker compose exec -T dimbledime node src/reset-password.js sam > /dev/null
+          if api login '{"username":"sam","password":"before the backup"}'; then echo "the reset did nothing"; exit 1; fi
+          docker compose stop
+          file=$(ls my-backups | tail -1)
+          grep -m1 -o 'docker compose run --rm.*' docs/care.md | sed "s/dimbledime-2027-01-15.db/$file/" > /tmp/restore.sh
+          bash /tmp/restore.sh | grep -q Restored
+          docker compose up -d --wait --wait-timeout 90
+          api login '{"username":"sam","password":"before the backup"}'
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Blocks commits containing .env files, databases, private keys or private network addresses.
+# Put your own hostnames and paths, one per line, in .private-words (never committed) to block those too.
+# Turn on once per clone: git config core.hooksPath .githooks
+bad=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.env($|\.)|\.db(-wal|-shm)?$|(^|/)\.private-words$' | grep -v '\.env\.example$')
+[ -n "$bad" ] && { echo "Blocked, these files must not be committed:"; echo "$bad"; exit 1; }
+added=$(git diff --cached -U0 --no-color | grep -a '^+')
+pat='(^|[^0-9.])(10\.[0-9]+|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]+\.[0-9]+|-----BEGIN [A-Z ]*PRIVATE KEY|\.ts\.net'
+hit=$(printf '%s\n' "$added" | grep -aE "$pat")
+if [ -f .private-words ]; then
+  words=$(tr -d '\r' < .private-words | grep -v '^[[:space:]]*$')
+  [ -n "$words" ] && hit="$hit$(printf '%s\n' "$added" | grep -aiF "$words")"
+fi
+[ -n "$hit" ] && { echo "Blocked, private details in:"; echo "$hit" | cut -c1-160; exit 1; }
+exit 0

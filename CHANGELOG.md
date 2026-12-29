@@ -1,0 +1,148 @@
+# Revision history
+
+What changed in each version of Dimbledime, newest first. Dates are when the version was finished.
+
+The version you have is at the bottom of **Settings** in the app. In versions before 0.6.0, open `package.json` in your Dimbledime folder and look for `version`. To get a newer one, follow [Update](docs/care.md#update).
+
+## 0.8.1 (2026-12-29)
+
+The first public version.
+
+**Fixed**
+
+- Changing your password could use up one of your tries if the server got busy halfway through.
+- A stray space around `CLIENT_IP_HEADER` could skip a safety check.
+- When an import needs money added to Spend first, the steps now mention the limit you'll need.
+
+**Guides**
+
+- How to report a security problem privately, and how to contribute.
+- A private Google Form for questions and ideas, for people without a GitHub account.
+
+## 0.8.0 (2026-12-24)
+
+**New**
+
+- **Tap a jar to see its own history:** what went in, what went out and the balance after each entry. You can show only money in or only money out.
+- **Going below zero.** You can let a child's Spend jar go below zero, up to a limit you set for each child, and set the monthly interest on what they owe. It's off until you turn it on.
+- Forms say when a payment would take a child below zero, and what it will cost them.
+- Requests waiting for your OK say so too, before you approve them.
+
+**Changed**
+
+- Renaming a jar or changing its color is now a button on the jar's own page.
+
+**Fixed**
+
+- Two parents editing the same child at the same time could undo each other's changes.
+- A **Missed** or **Approve** form left open while a chore was sent back and finished again is now refused.
+- Giving a finished chore to another child and then back again no longer asks the first child to do it twice.
+- The app couldn't start if its files were private to the account that built it.
+- An import can no longer leave a jar below zero, except Spend within its limit. The preview says which jar it is and what to do.
+- Interest could be a cent low with a rate like 2.3%.
+- Undoing one side of an imported move between two jars could add money that wasn't there. It's now refused. Undo the whole import, or use Move.
+
+## 0.7.0 (2026-12-24)
+
+**New**
+
+- **More ways to repeat a chore:** every day, certain days, every week, every month, once, or whenever it's needed.
+- **Seasonal chores.** Mowing can run April to October, and shoveling November to March.
+- **Taking turns.** Pick the children, and the chore moves to the next one every Monday, or another day you choose. Monthly chores move on the 1st. Children see which turns they have next.
+- Chores can be edited, and can pay nothing.
+- A chore that wasn't done in time, and has a cost, waits for a parent to decide. Nothing is charged automatically.
+- If a chore changed while you had it open, on another parent's phone for example, the app asks you to look again before doing anything.
+
+**Changed**
+
+- Weekly chores now start again on the same day each week (Monday unless you change it), not seven days after they were approved. After updating, a weekly chore finished last week is ready to do again.
+
+**Fixed**
+
+- If a sign-in expired during an import, the choices you had made could be lost.
+
+## 0.6.1 (released as part of 0.7.0)
+
+**Fixed**
+
+- After an update, browsers could keep showing the old version for hours, even after a reload. Each app file now has an address that changes when the file does.
+- An app left open notices when the server has a newer version and loads it. If you're in the middle of something, it shows an **Update now** button instead.
+
+## 0.6.0 (2026-12-23)
+
+**New**
+
+- **Import from FamZoo,** or from any spreadsheet saved as CSV. You match each account to a child and jar, see the result before anything is saved, and can undo a whole import. Importing the same file twice adds nothing. FamZoo's own CSV layout is recognized.
+- **Monthly allowances,** paid on the 1st, as well as weekly.
+- **Spending jars** for things like clothes, which don't earn interest.
+- **Ask for money.** Children can ask a brother, sister or parent, and parents can ask children. The other person taps Pay or No thanks.
+- **Split a cost** between several people.
+- **Say thanks** for money received, and **Pay again** with one tap.
+- **Reminders.** One a day for each unanswered ask.
+- The app's version is shown at the bottom of **Settings**.
+
+## 0.5.0 (released as part of 0.6.0)
+
+**New**
+
+- **More jars.** Children and parents can add jars, choose a color, and save toward a goal in each one.
+- **Side-hustle jars.** They stay out of the allowance split and show money in, money out and profit.
+- **Paying each other.** Children can send money to a brother, sister or parent. Up to $10 a day goes straight through, and more needs a parent's OK. Parents can change the limit in Settings.
+- **Missed chores can cost money.** A parent says who did it instead, and the child pays that brother, sister or parent.
+- **More kinds of request.** "Pay me back" and "Money I earned", as well as asking to spend.
+- **Better answers.** Parents can approve part of a request and add a message. Children can see the answers and cancel a request.
+
+**Good to know**
+
+- Existing records are upgraded the first time this version starts. A copy from just before is kept with the daily backups.
+- Children can now see the first names of the others in the family, so they can choose who to pay. They still can't see each other's jars, balances or usernames.
+
+## 0.4.3 (released as part of 0.6.0)
+
+**New**
+
+- A new app icon: a smiling coin in a wizard hat.
+- Step-by-step guides for beginners, including how to get help from an AI assistant.
+- This revision history.
+
+## 0.4.2 (2026-12-22)
+
+**New**
+
+- Works behind Cloudflare Access. When its sign-in expires, the app shows the sign-in page again or offers a **Sign in again** button.
+- An optional tunnel setup for using the app away from home, with no open ports.
+
+**Safer**
+
+- Changing a password now makes the app forget every browser that had signed in.
+- Another site on the same domain can't plant a fake sign-in cookie.
+- PINs with repeating patterns, such as 121212, are refused.
+
+**Fixed**
+
+- Setup and password changes no longer use up a try when the server is busy.
+- Live updates stop soon after a password is reset from the command line.
+- The memory limit is now 384 MB, because many sign-ins at once came close to the old one.
+
+## 0.4.1 (2026-12-22)
+
+**Fixed**
+
+- A stranger could block sign-in for everyone using a new browser. Tries are now limited for each address.
+- A request that was held open could still go through after its account was archived.
+
+## 0.4.0 (2026-12-22)
+
+**New**
+
+- Parents can be archived and restored.
+- A password reset also unlocks the account.
+
+**Safer**
+
+- Locks after wrong tries survive a restart.
+- You must choose where records are kept, so they never land somewhere unexpected.
+
+## 0.3.0 (2026-12-22)
+
+First version of the app under this name: Spend, Save and Give jars, weekly allowances, savings interest, chores, goals, spending requests, live updates between devices, and Docker setup.

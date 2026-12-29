@@ -1,0 +1,13 @@
+{
+  "name": "dimbledime",
+  "version": "0.8.1",
+  "description": "Self-hosted family allowance tracker with spend, save and give jars. Tracks money, never holds it.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test --test-force-exit test/*.test.js"
+  }
+}

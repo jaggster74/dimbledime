@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dimbledime</title>
+<meta name="app-version" content="__VERSION__">
+<meta name="theme-color" content="#ffcf33" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#38276b" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" href="/favicon-48.png" type="image/png" sizes="48x48">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+</head><body>
+<div id="new" role="status" hidden>A new version is ready. <button id="fresh">Update now</button></div>
+<div id="off" role="status" hidden>Can't reach the server. Trying again.</div>
+<header><div class="wrap" id="hero"><h1>Dimbledime</h1></div></header>
+<main class="wrap" id="main"></main>
+<nav id="nav" aria-label="Sections"></nav>
+<dialog id="dlg" aria-labelledby="dt"><form id="form" novalidate><h2 id="dt" style="margin-top:0"></h2><div id="fields"></div><p class="err" id="err" role="alert"></p><div class="btns"><button class="go" id="ok">Save</button><button type="button" id="cancel">Cancel</button></div></form></dialog>
+<div id="toast" role="status"></div>
+<script src="/app.js" type="module"></script>
+</body></html>

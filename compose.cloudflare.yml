@@ -1,0 +1,25 @@
+# Optional: reach the app from anywhere through its own Cloudflare Tunnel.
+# See "Cloudflare Tunnel" in README.md before using this. Needs Compose 2.24.4 or later.
+services:
+  dimbledime:
+    ports: !reset [] # the tunnel is the only way in
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL in .env to your https address}
+      CLIENT_IP_HEADER: CF-Connecting-IP
+  cloudflared:
+    image: ${CLOUDFLARED_IMAGE:?Set CLOUDFLARED_IMAGE in .env to a specific version}
+    container_name: dimbledime-cloudflared
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    depends_on:
+      dimbledime:
+        condition: service_healthy
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?Set TUNNEL_TOKEN in .env}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 100
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }

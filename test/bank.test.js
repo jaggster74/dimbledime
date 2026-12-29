@@ -1,0 +1,1503 @@
+process.env.TZ = 'America/Denver';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb } from '../src/db.js';
+import { createApp } from '../src/server.js';
+import { connect } from 'node:net';
+import { parseCsv, readTable, readEntries, readCents, readDate, suggest } from '../public/import.js';
+import { Guard, RatePerAddress, addressOf } from '../src/auth.js';
+
+async function boot(dir = mkdtempSync(join(tmpdir(), 'jar-')), at = '2026-12-22T12:00:00', opts = {}) {
+  const c = { now: new Date(at) }, app = createApp({ dataDir: dir, clock: () => new Date(c.now), log() {}, ...opts });
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const person = () => {
+    const jar = new Map();
+    const call = async (path, data, headers = {}) => {
+      const r = await fetch(base + path, { method: data ? 'POST' : 'GET', headers: { cookie: [...jar].map((c) => c.join('=')).join('; '), ...(data && { 'content-type': 'application/json' }), ...headers }, body: data && JSON.stringify(data) });
+      const all = r.headers.getSetCookie(), s = all[0]; for (const c of all) { const [k, v] = c.split(';')[0].split('='); jar.set(k, v); }
+      return { status: r.status, cookie: s, ...(await r.json()) };
+    };
+    const state = () => call('/api/state');
+    // Like the page, says what it saw. A test about an old page passes its own "seen".
+    const act = async (action, args) => {
+      const list = { finishChore: 'chores', approveChore: 'chores', redoChore: 'chores', missChore: 'chores', removeChore: 'plans', editChild: 'kids' }[action];
+      if (list && !('seen' in args)) args = { ...args, seen: (await state())[list]?.find((x) => x.id === (args.id ?? args.child))?.seen };
+      return call('/api/act', { action, args });
+    };
+    return { call, act, state };
+  };
+  return { dir, c, app, base, person };
+}
+const kid = (o = {}) => ({ name: 'Maya', username: 'maya', password: '482913', allowance: 1200, weekday: 6, split: { spend: 50, save: 40, give: 10 }, rate: 2, ...o });
+async function family() {
+  const t = await boot(), mom = t.person();
+  assert.equal((await mom.call('/api/setup', { code: t.app.setupCode, name: 'Pat', username: 'pat', password: 'long enough pw' })).status, 200);
+  assert.equal((await mom.act('addChild', kid())).status, 200);
+  assert.equal((await mom.act('addChild', kid({ name: 'Leo', username: 'leo', password: '993071' }))).status, 200);
+  const maya = t.person(), leo = t.person();
+  assert.equal((await maya.call('/api/login', { username: 'Maya', password: '482913' })).status, 200);
+  assert.equal((await leo.call('/api/login', { username: 'leo', password: '993071' })).status, 200);
+  const [m, l] = (await mom.state()).kids.map((k) => k.id);
+  return { ...t, mom, maya, leo, m, l, bal: async (i = 0) => (await mom.state()).kids[i].bal };
+}
+
+test('setup needs the code and works once', async () => {
+  const t = await boot(), a = t.person(), who = { name: 'Pat', username: 'pat', password: 'long enough pw' };
+  assert.equal((await a.state()).setup, true);
+  assert.equal((await a.call('/api/setup', { ...who, code: 'nope' })).status, 403);
+  assert.equal((await a.call('/api/setup', { ...who, code: t.app.setupCode, password: 'short' })).status, 400);
+  assert.equal((await a.call('/api/setup', { ...who, code: t.app.setupCode })).status, 200);
+  assert.equal((await t.person().call('/api/setup', { ...who, username: 'x', code: t.app.setupCode })).status, 409);
+  await t.app.close();
+});
+
+test('allowance and interest: right amounts, right days, never twice, across a restart', async () => {
+  const f = await family();
+  await f.mom.act('add', { child: f.m, amount: 5000, jar: 'save', note: 'Opening' });
+  f.c.now = new Date('2026-12-25T23:59:00'); f.app.tick();
+  assert.deepEqual(await f.bal(), { spend: 0, save: 5000, give: 0 });
+  f.c.now = new Date('2026-12-26T00:01:00'); f.app.tick(); f.app.tick();
+  assert.deepEqual(await f.bal(), { spend: 600, save: 5480, give: 120 });
+  await f.app.close();
+  // Off for two weeks: Jan 1 interest is 2% of 54.80, then allowances on Jan 2 and Jan 9.
+  const g = await boot(f.dir, '2027-01-09T08:00:00');
+  g.app.tick();
+  assert.deepEqual(g.app.bank.state({ id: 1, role: 'parent' }).kids[0].bal, { spend: 1800, save: 5480 + 110 + 960, give: 360 });
+  assert.equal(g.app.setupCode, null);
+  await g.app.close();
+});
+
+test('splits always add up to the whole amount', async () => {
+  const f = await family(), b = f.app.bank;
+  for (const p of [{ save: 33, give: 33 }, { save: 50, give: 50 }, { save: 0, give: 100 }, { save: 15, give: 85 }]) for (let c = 1; c < 400; c++) {
+    const s = b.split(p, c); assert.equal(s.spend + s.save + s.give, c); assert.ok(s.spend >= 0 && s.save >= 0 && s.give >= 0);
+  }
+  await f.app.close();
+});
+
+test('requests, chores and undo cannot pay twice or overdraw', async () => {
+  const f = await family();
+  await f.mom.act('add', { child: f.m, amount: 1000, jar: 'spend' });
+  assert.equal((await f.maya.act('request', { amount: 1001, jar: 'spend', note: 'Too much' })).status, 409);
+  assert.equal((await f.maya.act('request', { amount: 600, jar: 'spend', note: 'Comic' })).status, 200);
+  const r = (await f.mom.state()).requests[0].id;
+  const both = await Promise.all([f.mom.act('approveRequest', { id: r }), f.mom.act('approveRequest', { id: r })]);
+  assert.deepEqual(both.map((x) => x.status).sort(), [200, 409]);
+  assert.equal((await f.bal()).spend, 400);
+  await f.mom.act('addChore', { child: f.m, title: 'Vacuum', pay: 333, weekly: true });
+  const c = (await f.mom.state()).chores[0].id;
+  assert.equal((await f.mom.act('approveChore', { id: c })).status, 409);
+  assert.equal((await f.leo.act('finishChore', { id: c })).status, 404);
+  assert.equal((await f.maya.act('finishChore', { id: c })).status, 200);
+  assert.equal((await f.mom.act('approveChore', { id: c })).status, 200);
+  assert.equal((await f.mom.act('approveChore', { id: c })).status, 409);
+  assert.deepEqual(await f.bal(), { spend: 400 + 167, save: 133, give: 33 });
+  const paid = (await f.mom.state()).log.find((g) => g.note.startsWith('Chore')).grp;
+  assert.equal((await f.mom.act('undo', { grp: paid })).status, 200);
+  assert.equal((await f.mom.act('undo', { grp: paid })).status, 409);
+  assert.deepEqual(await f.bal(), { spend: 400, save: 0, give: 0 });
+  const first = (await f.mom.state()).log.find((g) => g.note === 'Added money').grp;
+  assert.equal((await f.mom.act('undo', { grp: first })).status, 409);
+  f.c.now = new Date('2026-12-29T12:00:00'); f.app.tick();
+  assert.equal((await f.mom.state()).chores[0].status, 'todo');
+  for (const amount of [0, -5, 1.5, '100', null, 1e12]) assert.equal((await f.mom.act('add', { child: f.m, amount, jar: 'spend' })).status, 400);
+  await f.app.close();
+});
+
+test('children see and change only their own records', async () => {
+  const f = await family();
+  await f.mom.act('add', { child: f.l, amount: 1000, jar: 'spend', note: 'Leo only' });
+  await f.mom.act('addGoal', { child: f.l, name: 'Bricks', target: 500 });
+  const s = await f.maya.state();
+  assert.deepEqual(s.kids.map((k) => k.name), ['Maya']);
+  // Names are shared so children can pay each other. Nothing else about a brother or sister is.
+  assert.deepEqual(s.family.map((x) => Object.keys(x).join()), ['id,name,role', 'id,name,role']);
+  const { family: names, ...rest } = s;
+  assert.ok(!JSON.stringify(rest).includes('Leo') && !JSON.stringify(rest).includes('Bricks') && !JSON.stringify(s).includes('"leo"'));
+  assert.equal((await f.maya.act('move', { child: f.l, amount: 100, from: 'spend', to: 'save' })).status, 404);
+  assert.equal((await f.maya.act('removeGoal', { id: 1 })).status, 404);
+  for (const a of ['add', 'spend', 'approveRequest', 'declineRequest', 'addChore', 'removeChore', 'redoChore', 'approveChore', 'missChore', 'transfer', 'setFreeSend', 'undo', 'addChild', 'editChild', 'archiveChild', 'addParent']) assert.equal((await f.maya.act(a, { child: f.m, amount: 100, jar: 'spend' })).status, 403, a);
+  assert.equal((await f.maya.act('constructor', {})).status, 404);
+  await f.app.close();
+});
+
+test('sign-in: no session, wrong tries lock, resets sign out, other sites refused', async () => {
+  const f = await family(), x = f.person();
+  assert.equal((await x.act('add', {})).status, 401);
+  assert.equal((await f.mom.call('/api/act', { action: 'add', args: {} }, { origin: 'https://evil.example' })).status, 403);
+  const burst = await Promise.all(Array.from({ length: 12 }, () => x.call('/api/login', { username: 'maya', password: '0000' })));
+  assert.equal(burst.filter((r) => r.status === 401).length, 5);
+  assert.equal((await x.call('/api/login', { username: 'maya', password: '482913' })).status, 429);
+  const { password, username, ...plan } = kid();
+  assert.equal((await f.mom.act('editChild', { ...plan, child: f.m, password: '771940' })).status, 200);
+  assert.equal((await f.maya.act('move', {})).status, 401);
+  const ok = await x.call('/api/login', { username: 'maya', password: '771940' }, { 'x-forwarded-proto': 'https' });
+  assert.equal(ok.status, 200); assert.match(ok.cookie, /HttpOnly; SameSite=Strict.*Secure/);
+  assert.equal((await f.mom.act('archiveChild', { child: f.m })).status, 200);
+  assert.equal((await x.act('move', {})).status, 401);
+  await f.app.close();
+});
+
+test('the ledger cannot be edited, and a daily snapshot opens with the same balances', async () => {
+  const f = await family();
+  await f.mom.act('add', { child: f.m, amount: 1234, jar: 'save' });
+  assert.throws(() => f.app.db.exec('UPDATE ledger SET amount = 9'), /cannot be changed/);
+  assert.throws(() => f.app.db.exec('DELETE FROM ledger'), /cannot be deleted/);
+  f.c.now = new Date('2026-12-23T00:01:00');
+  for (let d = 23; d < 32; d++) { f.c.now = new Date(`2026-12-${d}T00:01:00`); f.app.tick(); }
+  const dir = join(f.dir, 'snapshots'), snaps = readdirSync(dir);
+  assert.equal(snaps.length, 7);
+  const db = openDb(join(dir, snaps.sort().at(-1)));
+  const sum = 'SELECT SUM(amount) s FROM ledger';
+  assert.equal(db.prepare(sum).get().s, f.app.db.prepare(sum).get().s);
+  db.close(); await f.app.close();
+});
+
+test('other phones hear about changes', async () => {
+  const f = await family();
+  const login = await fetch(f.base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"username":"leo","password":"993071"}' });
+  const r = await fetch(f.base + '/api/events', { headers: { cookie: login.headers.get('set-cookie').split(';')[0] } }), rd = r.body.getReader();
+  await rd.read(); await f.mom.act('add', { child: f.l, amount: 100, jar: 'spend' });
+  assert.match(new TextDecoder().decode((await rd.read()).value), /changed/);
+  await f.app.close();
+});
+
+test('behind a proxy: secure cookies, public address, chosen setup code, health', async () => {
+  const t = await boot(undefined, undefined, { publicUrl: 'https://jars.example.com', setupCode: 'my-own-setup-code' }), a = t.person();
+  assert.equal((await a.call('/health')).ok, true);
+  const who = { name: 'Pat', username: 'pat', password: 'long enough pw', code: 'my-own-setup-code' };
+  assert.equal((await a.call('/api/setup', who, { origin: 'https://evil.example' })).status, 403);
+  const r = await a.call('/api/setup', who, { origin: 'https://jars.example.com' });
+  assert.equal(r.status, 200); assert.match(r.cookie, /; Secure/);
+  await t.app.close();
+  const f = await family(), x = f.person(), login = { username: 'leo', password: '993071' };
+  assert.doesNotMatch((await x.call('/api/login', login)).cookie, /Secure/);
+  assert.match((await x.call('/api/login', login, { 'x-forwarded-proto': 'https, http' })).cookie, /; Secure/);
+  await f.app.close();
+  assert.throws(() => createApp({ dataDir: mkdtempSync(join(tmpdir(), 'jar-')), setupCode: 'short', log() {} }), /at least 10/);
+});
+
+const tries = async (p, username, n, password = '000001') => { const out = []; for (let i = 0; i < n; i++) out.push((await p.call('/api/login', { username, password })).status); return out; };
+
+test('a flood of made-up usernames does not free a locked account', async () => {
+  const f = await family(), guard = new Guard(f.app.db, () => f.c.now.getTime());
+  for (let i = 0; i < 5; i++) assert.equal(guard.take(f.m, 'maya').wait, undefined);
+  assert.equal(guard.take(f.m, 'maya').wait, 15);
+  let let_in = 0;
+  for (let i = 0; i < 6000; i++) { if (i % 20 === 0) guard.rate = new RatePerAddress(20, 60_000); if (!guard.take(undefined, 'nobody' + i).wait) let_in++; }
+  assert.equal(let_in, 6000);
+  guard.rate = new RatePerAddress(20, 60_000);
+  assert.equal(guard.take(f.m, 'maya').wait, 15);
+  await f.app.close();
+});
+
+test('locks grow, survive a restart, and end with a PIN reset', async () => {
+  const f = await family(), x = f.person();
+  assert.deepEqual(await tries(x, 'maya', 6), [401, 401, 401, 401, 401, 429]);
+  await f.app.close();
+  const g = await boot(f.dir, '2026-12-22T12:10:00'), y = g.person();
+  assert.deepEqual(await tries(y, 'maya', 1, '482913'), [429]);
+  g.c.now = new Date('2026-12-22T12:16:00');
+  assert.deepEqual(await tries(y, 'maya', 6), [401, 401, 401, 401, 401, 429]);
+  g.c.now = new Date('2026-12-22T12:40:00');
+  assert.deepEqual(await tries(y, 'maya', 1, '482913'), [429]);
+  const mom = g.person(); assert.equal((await mom.call('/api/login', { username: 'pat', password: 'long enough pw' })).status, 200);
+  const { password, username, ...plan } = kid();
+  assert.equal((await mom.act('editChild', { ...plan, child: f.m, password: '771940' })).status, 200);
+  assert.deepEqual(await tries(y, 'maya', 1, '771940'), [200]);
+  await g.app.close();
+});
+
+test('strangers cannot lock out a known browser, and it gets only five tries of its own', async () => {
+  const f = await family(), x = f.person();
+  assert.equal((await f.maya.call('/api/logout', {})).status, 200);
+  assert.deepEqual(await tries(x, 'maya', 6), [401, 401, 401, 401, 401, 429]);
+  assert.deepEqual(await tries(f.maya, 'maya', 1, '482913'), [200]);
+  assert.deepEqual(await tries(x, 'maya', 1, '482913'), [429]);
+  assert.deepEqual(await tries(f.maya, 'maya', 6), [401, 401, 401, 401, 401, 429]);
+  assert.deepEqual(await tries(f.maya, 'leo', 1), [401]);
+  await f.app.close();
+});
+
+test('overall sign-in limit, guessable PINs, odd limits', async () => {
+  const f = await family(), x = f.person(), out = [];
+  for (let i = 0; i < 25; i++) out.push(...(await tries(x, 'ghost' + i, 1)));
+  assert.equal(out.filter((s) => s === 401).length, 18);
+  assert.equal(out.at(-1), 429);
+  for (const password of ['12345', '111111', '123456', '987654']) assert.equal((await f.mom.act('addChild', kid({ username: 'new', password }))).status, 400, password);
+  for (const l of ['1.5', '-3', 'abc', '1e9', 'Infinity', '0']) assert.equal((await f.mom.call('/api/state?limit=' + l)).status, 200, l);
+  await f.app.close();
+});
+
+test('archive and restore parents and children', async () => {
+  const f = await family(), dad = f.person();
+  assert.equal((await f.mom.act('addParent', { name: 'Sam', username: 'sam', password: 'another long pw' })).status, 200);
+  assert.equal((await dad.call('/api/login', { username: 'sam', password: 'another long pw' })).status, 200);
+  const s = await f.mom.state(), sam = s.parents.find((p) => p.name === 'Sam').id;
+  assert.equal((await f.mom.act('archiveParent', { id: s.me.id })).status, 400);
+  assert.equal((await f.mom.act('archiveParent', { id: f.m })).status, 404);
+  assert.equal((await f.maya.act('archiveParent', { id: sam })).status, 403);
+  assert.equal((await f.maya.act('restore', { id: sam })).status, 403);
+  assert.equal((await f.mom.act('archiveParent', { id: sam })).status, 200);
+  assert.equal((await dad.act('addParent', {})).status, 401);
+  assert.deepEqual(await tries(dad, 'sam', 1, 'another long pw'), [401]);
+  assert.equal((await f.mom.act('restore', { id: sam })).status, 200);
+  assert.deepEqual(await tries(dad, 'sam', 1, 'another long pw'), [200]);
+  assert.equal((await f.mom.act('archiveChild', { child: f.m })).status, 200);
+  assert.equal((await f.maya.state()).archived, undefined);
+  f.c.now = new Date('2027-01-20T12:00:00'); f.app.tick();
+  assert.equal((await f.mom.act('restore', { id: f.m })).status, 200); f.app.tick();
+  assert.deepEqual(await f.bal(), { spend: 0, save: 0, give: 0 });
+  assert.equal((await f.mom.state()).kids[0].next, '2027-01-23');
+  await f.app.close();
+});
+
+test('older databases upgrade, keep every entry, and leave a copy from before', async () => {
+  for (const from of [1, 2]) {
+    const dir = mkdtempSync(join(tmpdir(), 'jar-')); mkdirSync(join(dir, 'snapshots'));
+    const old = openDb(join(dir, 'dimbledime.db'), from);
+    old.exec(`INSERT INTO users (id, role, username, name, pass) VALUES (1,'parent','pat','Pat','aa:bb'), (2,'child','maya','Maya','aa:bb'), (3,'child','leo','Leo','aa:bb');
+      INSERT INTO plans VALUES (2,1200,6,50,40,10,2,'2026-12-26','2027-01-01'), (3,500,0,100,0,0,0,'2026-12-27','2027-01-01');
+      INSERT INTO ledger (id, grp, child, jar, amount, note, day, by_user, reverses, schedule_key) VALUES
+        (1,'a',2,'spend',600,'Weekly allowance','2026-12-19',NULL,NULL,'allowance:2:2026-12-19'), (2,'a',2,'save',480,'Weekly allowance','2026-12-19',NULL,NULL,'allowance:2:2026-12-19'),
+        (5,'b',2,'spend',-200,'Comic','2026-12-20',1,NULL,NULL), (7,'c',2,'spend',200,'Undo: Comic','2026-12-20',1,'b',NULL), (9,'d',3,'give',50,'Gift','2026-12-21',1,NULL,NULL);
+      INSERT INTO requests (child, jar, amount, note, status) VALUES (2,'spend',100,'Gum','waiting'), (2,'save',100,'Old','approved');
+      INSERT INTO goals (child, name, target) VALUES (2,'Bike',9000); INSERT INTO chores (child, title, pay, weekly) VALUES (2,'Dishes',200,1);`);
+    const rows = 'SELECT id, grp, child, jar, amount, note, day, by_user, reverses, schedule_key, created_at FROM ledger ORDER BY id', before = old.prepare(rows).all();
+    old.close();
+    const g = await boot(dir), db = g.app.db, s = g.app.bank.state({ id: 1, role: 'parent' });
+    assert.deepEqual(db.prepare(rows).all(), before);
+    assert.deepEqual(s.kids.map((k) => [k.bal, k.split, k.allowance, k.next]), [[{ spend: 600, save: 480, give: 0 }, { spend: 50, save: 40, give: 10 }, 1200, '2026-12-26'], [{ spend: 0, save: 0, give: 50 }, { spend: 100, save: 0, give: 0 }, 500, '2026-12-27']]);
+    assert.deepEqual([s.requests[0].kind, s.requests[0].note, s.goals[0].jar, s.chores[0].cost], ['spend', 'Gum', 'save', 0]);
+    assert.equal(s.log.find((x) => x.note === 'Comic').undone, true);
+    assert.throws(() => db.exec('UPDATE ledger SET amount = 9'), /cannot be changed/); assert.throws(() => db.exec('DELETE FROM ledger'), /cannot be deleted/);
+    assert.throws(() => db.exec("INSERT INTO ledger (grp, child, jar, amount, note, day, kind, schedule_key) VALUES ('z',2,'spend',1,'x','2026-12-19','allowance','allowance:2:2026-12-19')"), /UNIQUE/);
+    assert.throws(() => db.exec("INSERT INTO ledger (grp, child, jar, amount, note, day, kind) VALUES ('z',2,'nope',1,'x','2026-12-19','add')"), /FOREIGN KEY/);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []); assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    const copy = openDb(join(dir, 'snapshots', `before-upgrade-${from}-to-6.db`), from);
+    assert.deepEqual(copy.prepare(rows).all(), before); assert.equal(copy.prepare('PRAGMA user_version').get().user_version, from);
+    copy.close(); await g.app.close();
+  }
+});
+
+test('issue 1: one address flooding sign-in does not block another', async () => {
+  const t = await boot(undefined, undefined, { addressHeader: 'X-Forwarded-For' }), a = t.person();
+  await a.call('/api/setup', { code: t.app.setupCode, name: 'Pat', username: 'pat', password: 'long enough pw' });
+  const from = (ip, username, password) => t.person().call('/api/login', { username, password }, { 'x-forwarded-for': ip }).then((r) => r.status);
+  const flood = []; for (let i = 0; i < 25; i++) flood.push(await from('1.2.3.4, 203.0.113.9', 'n' + i, 'x'));
+  assert.equal(flood.filter((s) => s === 401).length, 20); assert.equal(flood.at(-1), 429);
+  assert.equal(await from('5.6.7.8, 203.0.113.9', 'pat', 'long enough pw'), 429); // a made-up first value doesn't help
+  assert.equal(await from('198.51.100.7', 'pat', 'long enough pw'), 200);
+  await t.app.close();
+});
+
+test('addresses: header only when configured, IPv6 homes count once', () => {
+  const req = (h, ip = '192.0.2.1') => ({ headers: { 'x-forwarded-for': h }, socket: { remoteAddress: ip } });
+  assert.equal(addressOf(req('203.0.113.9')), '192.0.2.1');
+  assert.equal(addressOf(req('junk'), 'X-Forwarded-For'), '192.0.2.1');
+  assert.equal(addressOf(req('', '::ffff:192.0.2.5')), '192.0.2.5');
+  assert.equal(addressOf(req('', '2001:db8:0:1::5')), addressOf(req('', '2001:0db8:0:1:aaaa:bbbb:cccc:dddd')));
+  assert.notEqual(addressOf(req('', '2001:db8:0:1::5')), addressOf(req('', '2001:db8:0:2::5')));
+  assert.notEqual(addressOf(req('', 'fd00:1:2:3::5')), addressOf(req('', 'fd00:1:2:3::6')));
+  assert.notEqual(addressOf(req('', 'fe80::5%eth0')), addressOf(req('', 'fe80::6%eth0')));
+});
+
+test('issue 2: an archived parent cannot finish a request they were holding open', async () => {
+  const f = await family(), dad = f.person();
+  await f.mom.act('addParent', { name: 'Sam', username: 'sam', password: 'another long pw' });
+  const r = await fetch(f.base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"username":"sam","password":"another long pw"}' });
+  const cookie = r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; '), sam = (await f.mom.state()).parents.find((p) => p.name === 'Sam').id;
+  const body = JSON.stringify({ action: 'restore', args: { id: sam } }), { hostname, port } = new URL(f.base);
+  const s = connect(port, hostname); let got = ''; s.on('data', (d) => { got += d; });
+  s.write(`POST /api/act HTTP/1.1\r\nHost: ${hostname}:${port}\r\nCookie: ${cookie}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body.slice(0, 5)}`);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await f.mom.act('archiveParent', { id: sam })).status, 200);
+  s.write(body.slice(5)); await new Promise((r) => s.on('close', r));
+  assert.match(got, /^HTTP\/1.1 401/);
+  assert.deepEqual((await f.mom.state()).archived.map((u) => u.id), [sam]);
+  await f.app.close();
+});
+
+test('issue 1: tries on a locked name do not use up the limit, even from one shared address', async () => {
+  const f = await family(), x = f.person();
+  assert.equal((await tries(x, 'ghost', 40)).filter((s) => s === 401).length, 5);
+  assert.deepEqual(await tries(f.person(), 'pat', 1, 'long enough pw'), [200]);
+  await f.app.close();
+});
+
+test('a busy server does not count as a wrong password', async () => {
+  const f = await family(), x = f.person();
+  // Twelve at once: one hashing, ten waiting, one turned away. Then the real parent tries while it's full.
+  const burst = Array.from({ length: 14 }, (_, i) => f.person().call('/api/login', { username: 'ghost' + i, password: 'x' }));
+  const during = await Promise.all(Array.from({ length: 6 }, () => x.call('/api/login', { username: 'pat', password: 'long enough pw' })));
+  await Promise.all(burst);
+  assert.ok(during.filter((r) => r.status === 503).length >= 5, during.map((r) => r.status).join());
+  assert.deepEqual(await tries(f.person(), 'pat', 1, 'long enough pw'), [200]);
+  await f.app.close();
+});
+
+test('a password change that finds the server busy does not use up a try', async () => {
+  const f = await family(), change = (current) => f.mom.call('/api/password', { current, password: 'a different one' });
+  // Fill the line that signed-in people wait in: two hashing and twenty waiting.
+  const flood = Array.from({ length: 22 }, () => f.mom.act('editChild', { child: f.m, name: 'Maya', allowance: 0, weekday: 6, monthly: false, rate: 0, split: { spend: 100, save: 0, give: 0 }, password: '771940' }));
+  await new Promise((r) => setTimeout(r, 60));
+  const during = (await Promise.all(Array.from({ length: 4 }, () => change('wrong one')))).map((r) => r.status); await Promise.all(flood);
+  assert.ok(during.includes(503) && during.every((s) => [403, 503].includes(s)), during.join());
+  // Being turned away used nothing: five passwords really get checked before the limit.
+  let checked = during.filter((s) => s === 403).length; for (let s; (s = (await change('wrong one')).status) === 403;) checked++;
+  assert.equal(checked, 5); await f.app.close();
+  // Five wrong tries are allowed, then none.
+  const g = await family(), s = []; for (let i = 0; i < 6; i++) s.push((await g.mom.call('/api/password', { current: 'wrong one', password: 'a different one' })).status);
+  assert.deepEqual(s, [403, 403, 403, 403, 403, 429]); await g.app.close();
+});
+
+test('settings with stray spaces, and which proxy header counts', async () => {
+  assert.throws(() => createApp({ dataDir: mkdtempSync(join(tmpdir(), 'jar-')), addressHeader: ' CF-Connecting-IP ' }), /PUBLIC_URL/);
+  const f = await family(), login = { username: 'pat', password: 'long enough pw' };
+  for (const [proto, safe] of [['HTTPS', true], ['https, http', true], ['http, https', false], ['http', false], ['', false]]) assert.equal(/; Secure/.test((await f.person().call('/api/login', login, { 'x-forwarded-proto': proto })).cookie), safe, proto);
+  await f.app.close();
+});
+
+test('a page that closes abruptly does not stop live updates for others', async () => {
+  const f = await family(), r = await fetch(f.base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'pat', password: 'long enough pw' }) }), cookie = r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  const open = async () => { const c = new AbortController(), s = await fetch(f.base + '/api/events', { headers: { cookie }, signal: c.signal }); return { c, read: s.body.getReader() }; }, gone = await open(), stays = await open();
+  await stays.read.read(); gone.c.abort(); assert.equal((await f.mom.act('add', { child: f.m, amount: 100, jar: 'spend' })).status, 200);
+  assert.match(new TextDecoder().decode((await stays.read.read()).value), /changed/); stays.c.abort(); await f.app.close();
+});
+
+test('pages reload themselves at most once a minute', () => {
+  const src = /function mayReload\(\) \{[\s\S]*?\n\}/.exec(readFileSync(join(import.meta.dirname, '../public/app.js'), 'utf8'))[0], kept = {}; let now = 1e6;
+  const ask = new Function('sessionStorage', 'Date', src + '; return mayReload;')({ getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = String(v); } }, { now: () => now });
+  assert.deepEqual([ask(), ask(), (now += 59_999, ask()), (now += 1, ask()), ask()], [true, false, false, true, false]);
+  assert.equal(new Function('sessionStorage', src + '; return mayReload();')({ getItem() { throw new Error('blocked'); } }), false);
+});
+
+test('browser files parse', () => {
+  for (const f of ['app.js', 'sw.js', 'import.js']) execFileSync(process.execPath, ['--check', join(import.meta.dirname, '../public', f)]);
+});
+
+test('changing a password forgets every browser, including a copied cookie', async () => {
+  const f = await family(), jar = [];
+  const r = await fetch(f.base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'pat', password: 'long enough pw' }) });
+  for (const c of r.headers.getSetCookie()) jar.push(c.split(';')[0]);
+  const old = jar.find((c) => c.startsWith('dimbledime_device=')).split('=')[1], g = new Guard(f.app.db, () => f.c.now.getTime());
+  const pat = f.app.db.prepare("SELECT id FROM users WHERE username = 'pat'").get().id;
+  assert.equal(g.knows(pat, old), true);
+  const p = await fetch(f.base + '/api/password', { method: 'POST', headers: { 'content-type': 'application/json', cookie: jar.join('; ') }, body: JSON.stringify({ current: 'long enough pw', password: 'a different one' }) });
+  assert.equal(p.status, 200);
+  assert.equal(g.knows(pat, old), false);
+  assert.equal(g.knows(pat, p.headers.getSetCookie().find((c) => c.startsWith('dimbledime_device=')).split(';')[0].split('=')[1]), true);
+  await f.app.close();
+});
+
+test('https cookies cannot be planted by a neighbouring site', async () => {
+  const t = await boot(undefined, undefined, { publicUrl: 'https://jars.example.com', addressHeader: 'CF-Connecting-IP' }), a = t.person();
+  const r = await a.call('/api/setup', { code: t.app.setupCode, name: 'Pat', username: 'pat', password: 'long enough pw' });
+  assert.match(r.cookie, /^__Host-dimbledime=.*Path=\/;.*Secure/);
+  assert.ok((await a.state()).me);
+  const real = r.cookie.split(';')[0].split('=')[1];
+  assert.equal((await t.person().call('/api/state', undefined, { cookie: `dimbledime=${real}` })).me, undefined);
+  await t.app.close();
+});
+
+test('the Cloudflare header needs an https address', () => {
+  const start = (publicUrl) => () => createApp({ dataDir: mkdtempSync(join(tmpdir(), 'jar-')), log() {}, publicUrl, addressHeader: 'CF-Connecting-IP' });
+  assert.throws(start('http://jars.example.com'), /https/);
+  assert.throws(start(''), /https/);
+});
+
+test('repeating patterns are refused as PINs', async () => {
+  const f = await family();
+  for (const password of ['121212', '123123', '777777']) assert.equal((await f.mom.act('editChild', { child: f.m, ...kid({ password }) })).status, 400, password);
+  await f.app.close();
+});
+
+test('the revision history covers this version', () => {
+  const read = (f) => readFileSync(join(import.meta.dirname, '..', f), 'utf8');
+  assert.ok(read('CHANGELOG.md').includes(`\n## ${JSON.parse(read('package.json')).version} (`), 'add this version to CHANGELOG.md');
+});
+
+test('children make, use and close their own jars', async () => {
+  const f = await family(), jar = (o = {}) => ({ child: f.m, name: 'Lawn business', color: 'green', kind: 'hustle', ...o });
+  assert.equal((await f.maya.act('addJar', jar())).status, 200);
+  assert.equal((await f.maya.act('addJar', jar({ name: 'lawn BUSINESS' }))).status, 409);
+  assert.equal((await f.maya.act('addJar', jar({ child: f.l, name: 'Mine' }))).status, 404);
+  for (const bad of [{ color: 'red;}' }, { kind: 'give' }, { name: ' ' }, { name: 'x'.repeat(25) }]) assert.equal((await f.maya.act('addJar', jar({ name: 'New', ...bad }))).status, 400);
+  const key = (await f.maya.state()).kids[0].jars.at(-1).key;
+  await f.mom.act('add', { child: f.m, amount: 4000, jar: key, note: 'Two lawns' });
+  await f.mom.act('spend', { child: f.m, amount: 1500, jar: key, note: 'Gas' });
+  await f.mom.act('add', { child: f.m, amount: 9900, jar: key, note: 'Mistake' });
+  await f.mom.act('undo', { grp: (await f.mom.state()).log.find((g) => g.note === 'Mistake').grp });
+  assert.equal((await f.maya.act('move', { child: f.m, amount: 500, from: key, to: 'save' })).status, 200);
+  const j = (await f.maya.state()).kids[0].jars.at(-1);
+  assert.deepEqual([j.came, j.went, (await f.bal())[key]], [4000, 1500, 2000]);
+  // Side-hustle money stays out of the allowance split.
+  const { password, username, ...plan } = kid();
+  assert.equal((await f.mom.act('editChild', { ...plan, child: f.m, split: { spend: 50, save: 40, [key]: 10 } })).status, 400);
+  assert.equal((await f.maya.act('closeJar', { child: f.m, jar: key })).status, 409);
+  await f.maya.act('move', { child: f.m, amount: 2000, from: key, to: 'spend' });
+  assert.equal((await f.maya.act('closeJar', { child: f.m, jar: key })).status, 200);
+  assert.equal((await f.mom.act('add', { child: f.m, amount: 100, jar: key })).status, 400);
+  // Undoing old spending reopens the jar, so the money is never hidden.
+  await f.mom.act('undo', { grp: (await f.mom.state()).log.find((g) => g.note === 'Gas').grp });
+  assert.equal((await f.bal())[key], 1500);
+  assert.equal((await f.maya.act('editJar', { child: f.m, jar: 'save', name: 'Bank', color: 'blue' })).status, 403);
+  assert.equal((await f.mom.act('editJar', { child: f.m, jar: 'save', name: 'Bank', color: 'blue' })).status, 200);
+  assert.equal((await f.mom.act('closeJar', { child: f.m, jar: 'save' })).status, 400);
+  await f.app.close();
+});
+
+test('a savings jar can join the split and earns interest once', async () => {
+  const f = await family(), { password, username, ...plan } = kid();
+  await f.maya.act('addJar', { child: f.m, name: 'Camera', color: 'teal', kind: 'save' });
+  const key = (await f.maya.state()).kids[0].jars.at(-1).key;
+  assert.equal((await f.mom.act('editChild', { ...plan, child: f.m, split: { spend: 0, save: 33, give: 33, [key]: 34 } })).status, 200);
+  assert.equal((await f.maya.act('closeJar', { child: f.m, jar: key })).status, 409);
+  await f.mom.act('add', { child: f.m, amount: 10000, jar: key });
+  f.c.now = new Date('2026-12-26T01:00:00'); f.app.tick();
+  assert.deepEqual(await f.bal(), { spend: 0, save: 396, give: 396, [key]: 10408 });
+  f.c.now = new Date('2027-01-01T01:00:00'); f.app.tick(); f.app.tick();
+  assert.deepEqual(await f.bal(), { spend: 0, save: 404, give: 396, [key]: 10616 });
+  await f.app.close();
+});
+
+test('children pay each other: small amounts at once, more needs a parent', async () => {
+  const f = await family(), pat = (await f.mom.state()).me.id, send = (o) => f.maya.act('send', { to: f.l, amount: 600, jar: 'spend', note: 'Did my dishes', ...o });
+  await f.mom.act('add', { child: f.m, amount: 5000, jar: 'spend' });
+  assert.equal((await send({})).sent, true);
+  assert.equal((await send({ amount: 401 })).waiting, true, 'small payments add up over a day');
+  assert.equal((await send({ amount: 400 })).sent, true);
+  assert.deepEqual([(await f.bal(0)).spend, (await f.bal(1)).spend], [4000, 1000]);
+  assert.equal((await send({ to: f.m })).status, 400);
+  assert.equal((await send({ to: 999 })).status, 404);
+  assert.equal((await send({ amount: 400000 })).status, 409);
+  assert.ok((await f.leo.state()).log.some((g) => g.note === 'From Maya: Did my dishes'));
+  assert.ok(!(await f.leo.state()).log.some((g) => g.note.startsWith('To ')));
+  // A parent approves part of it.
+  const r = (await f.mom.state()).requests[0];
+  assert.deepEqual([r.kind, r.to], ['send', f.l]);
+  assert.equal((await f.mom.act('approveRequest', { id: r.id, amount: 402 })).status, 400);
+  const both = await Promise.all([f.mom.act('approveRequest', { id: r.id, amount: 300, reply: 'Fair price' }), f.mom.act('approveRequest', { id: r.id })]);
+  assert.deepEqual(both.map((x) => x.status).sort(), [200, 409]);
+  // Undo takes it back from one and returns it to the other.
+  const pair = (await f.mom.state()).log.filter((g) => g.note.includes('Did my dishes')), last = pair[0].grp;
+  const before = [(await f.bal(0)).spend, (await f.bal(1)).spend], moved = pair.find((g) => g.grp === last && g.child === f.l).parts[0].amount;
+  assert.equal((await f.mom.act('undo', { grp: last })).status, 200);
+  assert.equal((await f.mom.act('undo', { grp: last })).status, 409);
+  assert.deepEqual([(await f.bal(0)).spend, (await f.bal(1)).spend], [before[0] + moved, before[1] - moved]);
+  // Next day the limit starts again. Paying a parent only takes money out.
+  f.c.now = new Date('2026-12-23T12:00:00');
+  const sum = async () => (await f.bal(0)).spend + (await f.bal(1)).spend, was = await sum();
+  assert.equal((await send({ to: pat, amount: 1000 })).sent, true);
+  assert.equal(await sum(), was - 1000);
+  assert.equal((await f.mom.act('setFreeSend', { amount: 0 })).status, 200);
+  f.c.now = new Date('2026-12-24T12:00:00');
+  assert.equal((await send({ amount: 1 })).waiting, true);
+  assert.equal((await f.mom.act('transfer', { child: f.m, to: f.l, jar: 'spend', amount: 100 })).status, 200);
+  await f.app.close();
+});
+
+test('requests: pay me back, earned money, part approval, replies, cancelling', async () => {
+  const f = await family(), ask = (o) => f.maya.act('request', { amount: 1200, jar: 'spend', note: 'Lunch', ...o });
+  assert.equal((await ask({ kind: 'back' })).status, 200);
+  assert.equal((await ask({ kind: 'earned', jar: 'save', note: 'Mowing' })).status, 200);
+  assert.equal((await ask({ kind: 'send' })).status, 400);
+  assert.equal((await ask({ kind: 'spend' })).status, 409);
+  const [back, earned] = (await f.mom.state()).requests;
+  assert.equal((await f.mom.act('approveRequest', { id: back.id, amount: 1000, reply: 'Not the soda' })).status, 200);
+  assert.equal((await f.leo.act('cancelRequest', { id: earned.id })).status, 404);
+  assert.equal((await f.maya.act('cancelRequest', { id: earned.id })).status, 200);
+  assert.equal((await f.mom.act('approveRequest', { id: earned.id })).status, 409);
+  await ask({ kind: 'back', note: 'Toy' });
+  await f.mom.act('declineRequest', { id: (await f.mom.state()).requests[0].id, reply: 'We said no toys' });
+  assert.equal((await f.bal()).spend, 1000);
+  const a = (await f.maya.state()).answers;
+  assert.deepEqual(a.map((x) => [x.note, x.status, x.paid, x.reply]), [['Toy', 'declined', null, 'We said no toys'], ['Lunch', 'approved', 1000, 'Not the soda']]);
+  assert.deepEqual((await f.leo.state()).answers, []);
+  await f.app.close();
+});
+
+test('missed chores: pay a sibling, pay a parent, or just mark it', async () => {
+  const f = await family();
+  await f.mom.act('add', { child: f.m, amount: 1000, jar: 'spend' });
+  for (const title of ['Dishes', 'Trash', 'Bed']) await f.mom.act('addChore', { child: f.m, title, pay: 200, cost: 300, weekly: true });
+  const [dishes, trash, bed] = (await f.mom.state()).chores;
+  assert.equal(dishes.cost, 300);
+  assert.equal((await f.mom.act('missChore', { id: dishes.id, amount: 300, jar: 'spend', to: f.l })).status, 200);
+  assert.equal((await f.mom.act('missChore', { id: dishes.id, amount: 300, jar: 'spend', to: f.l })).status, 409);
+  await f.maya.act('finishChore', { id: trash.id });
+  assert.equal((await f.mom.act('missChore', { id: trash.id, amount: 200, jar: 'spend' })).status, 200);
+  assert.equal((await f.mom.act('missChore', { id: bed.id, amount: 5000, jar: 'spend' })).status, 409);
+  assert.equal((await f.mom.act('missChore', { id: bed.id, amount: 0 })).status, 200);
+  assert.deepEqual([(await f.bal(0)).spend, (await f.bal(1)).spend], [500, 300]);
+  assert.ok((await f.leo.state()).log.some((g) => g.note === "Did Maya's chore: Dishes"));
+  assert.ok((await f.maya.state()).chores.every((c) => c.missed && c.status === 'done'));
+  f.c.now = new Date('2026-12-29T12:00:00'); f.app.tick();
+  assert.ok((await f.maya.state()).chores.every((c) => !c.missed && c.status === 'todo'));
+  await f.app.close();
+});
+
+test('reading files: quotes, separators, amounts and dates', () => {
+  assert.deepEqual(parseCsv('\uFEFFa;b\r\n"x; ""y""\nz";2\r\n;\r\n'), [['a', 'b'], ['x; "y"\nz', '2']]);
+  for (const [t, c] of [['$1,234.56', 123456], ['-5', -500], ['(5.00)', -500], ['5.00-', -500], ['+3', 300], ['-$0.07', -7], ['$-2.50', -250], ['−4', -400], ['.5', 50], ['0', 0], ['', null], ['abc', null], ['1,2', null], ['(5', null], ['1.2.3', null]]) assert.equal(readCents(t), c, t);
+  for (const [t, d] of [['2026-01-05', '2026-01-05'], ['1/5/2026', '2026-01-05'], ['01/05/26 3:14 PM', '2026-01-05'], ['Jan 5, 2026', '2026-01-05'], ['Monday, January 5th, 2026', '2026-01-05'], ['5 Jan 2026', '2026-01-05'], ['5-Jan-26', '2026-01-05'], ['2026-01-05T09:00:00Z', '2026-01-05'], ['2/30/2026', null], ['13/1/2026', null], ['soon', null], ['', null]]) assert.equal(readDate(t), d, t);
+  assert.equal(readDate('13/1/2026', true), '2026-01-13');
+});
+
+const read = (text) => { const t = readTable(parseCsv(text)); return { ...t, ...readEntries(t) }; };
+test('reading files: finds columns, order and accounts in different layouts', () => {
+  const one = read('Smith Family,,\nExported 12/23/2026,,\n\nDate,Member,Account,Description,Amount,Balance\n12/20/2026,Maia,Spending,"Candy, gum",-$2.00,$8.00\n12/19/2026,Maia,Spending,Allowance,$10.00,$10.00\n12/19/2026,Maia,Savings,Allowance,$5.00,$25.00\nsoon,Maia,Savings,Broken,$5.00,$25.00\n');
+  assert.deepEqual(one.accounts.map((a) => [a.label, a.sum, a.end, a.lines, a.rows.map((r) => r.c)]), [['Maia / Savings', 500, 2500, null, [500]], ['Maia / Spending', 800, 800, true, [1000, -200]]]);
+  assert.equal(one.bad.length, 1);
+  const two = read('Transaction Date,Name,Credits,Debits\n25/12/2025,Gift,"1,000.50",\n01/02/2026,Toy,,20\n');
+  assert.deepEqual(two.accounts[0].rows.map((r) => [r.day, r.c, r.note]), [['2025-12-25', 100050, 'Gift'], ['2026-02-01', -2000, 'Toy']]);
+  const three = read('Date\tType\tAmount\tMemo\n2026-01-01\tDebit\t3.00\tGum\n2026-01-02\tCredit\t4.00\tChore\n');
+  assert.deepEqual(three.accounts[0].rows.map((r) => r.c), [-300, 400]);
+});
+
+test('names that are spelled differently still find the right child and jar', () => {
+  const jars = (...x) => [['spend', 'Spend'], ['save', 'Save'], ['give', 'Give'], ...x].map(([key, name]) => ({ key, name }));
+  const kids = [{ id: 1, name: 'Oliver', username: 'oliver', jars: jars(['jar4', 'Lawn business']) }, { id: 2, name: 'Katherine', username: 'kate', jars: jars() }, { id: 3, name: 'Zoë', username: 'zoe', jars: jars() }];
+  const s = (l) => { const x = suggest(l, kids); return [x.child, x.jar, x.name]; };
+  assert.deepEqual(s('Oliver / Spending'), [1, 'spend', 'Spending']);
+  assert.deepEqual(s("Olievr's Savings"), [1, 'save', 'Savings']);
+  assert.deepEqual(s('Kathryn / Charity'), [2, 'give', 'Charity']);
+  assert.deepEqual(s('Kate - Giving Account'), [2, 'give', 'Giving']);
+  assert.deepEqual(s('Zoe 1234 (Prepaid Card)'), [3, 'spend', '']);
+  assert.deepEqual(s('Oliver / Lawn Biz')[0], 1);
+  assert.deepEqual(s('Oliver / Camp Savings'), [1, null, 'Camp Savings']);
+  assert.deepEqual(s('Mom / Funding'), [null, null, '']);
+});
+
+test('importing: preview changes nothing, repeats are skipped, and it can all be undone', async () => {
+  const f = await family(), go = (o, who = f.mom) => who.call('/api/import', { file: 'famzoo.csv', accounts: [{ label: 'Maia / Spending', child: f.m, jar: 'spend', end: 1500 }, { label: 'Maia / Camp', child: f.m, newJar: { name: 'Camp', kind: 'save' }, end: 2000 }],
+    rows: [[0, '2026-11-01', 1000, 'Allowance'], [1, '2026-11-01', 2000, 'Allowance'], [0, '2026-11-02', -300, 'Gum'], [0, '2026-11-02', -300, 'Gum']], ...o });
+  assert.equal((await go({}, f.maya)).status, 403);
+  const count = () => f.app.db.prepare('SELECT COUNT(*) AS n FROM ledger').get().n;
+  const p = await go({ dry: true });
+  assert.deepEqual([p.status, p.added, p.accounts.map((a) => [a.added, a.opening, a.after]), count(), (await f.mom.state()).kids[0].jars.length], [200, 5, [[3, 1100, 1500], [1, 0, 2000]], 0, 3]);
+  const r = await go({ dry: false });
+  assert.deepEqual([r.added, count(), (await f.bal()).spend, (await f.bal()).jar4], [5, 5, 1500, 2000]);
+  assert.ok((await f.maya.state()).log.some((g) => g.note === 'Balance before this history' && g.day === '2026-11-01'));
+  // The same file again, then a longer one that overlaps it.
+  assert.equal((await go({ dry: false })).status, 409);
+  const next = { accounts: [{ label: 'maia / spending', child: f.m, jar: 'spend', end: 1700 }], rows: [[0, '2026-11-02', -300, 'Gum'], [0, '2026-11-02', -300, 'Gum'], [0, '2026-11-09', 200, 'Chore']] };
+  const n = await go({ ...next, dry: false });
+  assert.deepEqual([n.added, n.accounts[0].skipped, n.accounts[0].opening, (await f.bal()).spend], [1, 2, 0, 1700]);
+  // Undo the first import only. Its entries can then be brought in again.
+  const s = await f.mom.state(), first = s.imports.at(-1);
+  assert.equal((await f.maya.act('undoImport', { id: first.id })).status, 403);
+  assert.equal((await f.mom.act('undoImport', { id: first.id })).status, 409, 'the newer one goes first');
+  assert.equal((await f.mom.act('undoImport', { id: s.imports[0].id })).status, 200);
+  await f.mom.act('undo', { grp: s.log.find((g) => g.note === 'Gum').grp });
+  assert.equal((await f.mom.act('undoImport', { id: first.id })).status, 200);
+  assert.equal((await f.mom.act('undoImport', { id: first.id })).status, 409);
+  assert.deepEqual([(await f.bal()).spend, (await f.bal()).jar4], [0, 0]);
+  assert.equal((await f.mom.act('undo', { grp: s.log.find((g) => g.note === 'Allowance').grp })).status, 409);
+  assert.ok((await f.mom.state()).log.filter((g) => g.kind === 'import' && !g.reverses && g.day < '2026-11-09').every((g) => g.undone));
+  const again = await go({ dry: false, accounts: [{ label: 'Maia / Camp', child: f.m, jar: 'jar4', end: null }], rows: [[0, '2026-11-01', 2000, 'Allowance']] });
+  assert.deepEqual([again.added, (await f.bal()).jar4], [1, 2000]);
+  for (const bad of [{ rows: [[0, '2027-01-01', 5, 'x']] }, { rows: [[0, '2026-02-30', 5, 'x']] }, { rows: [[0, '2026-11-01', 0, 'x']] }, { rows: [[0, '2026-11-01', 1.5, 'x']] }, { rows: [[9, '2026-11-01', 5, 'x']] }, { rows: [] }, { accounts: [] }, { accounts: [{ label: 'x', child: f.m, jar: 'nope' }] }]) assert.equal((await go({ dry: false, accounts: next.accounts, ...bad })).status, 400, JSON.stringify(bad));
+  assert.equal((await go({ dry: false, accounts: [{ label: 'x', child: 999, jar: 'spend' }] })).status, 404);
+  await f.app.close();
+});
+
+test('asking each other for money: pay, decline, limits, reminders', async () => {
+  const f = await family(), pat = (await f.mom.state()).me.id, asks = async (p) => (await p.state()).asks;
+  await f.mom.act('add', { child: f.m, amount: 5000, jar: 'spend' });
+  assert.equal((await f.leo.act('askFor', { people: [f.m], amount: 400, note: 'Pizza' })).status, 200);
+  const q = (await asks(f.maya))[0];
+  assert.deepEqual([q.asker, q.payer, q.amount], [f.l, f.m, 400]);
+  assert.equal((await f.leo.act('payAsk', { id: q.id, jar: 'spend' })).status, 404);
+  assert.equal((await f.leo.act('nudge', { id: q.id })).status, 409);
+  f.c.now = new Date('2026-12-23T12:00:00');
+  assert.equal((await f.leo.act('nudge', { id: q.id })).status, 200); assert.equal((await f.leo.act('nudge', { id: q.id })).status, 409);
+  const both = await Promise.all([f.maya.act('payAsk', { id: q.id, jar: 'spend' }), f.maya.act('payAsk', { id: q.id, jar: 'spend' })]);
+  assert.deepEqual(both.map((x) => x.status).sort(), [200, 409]);
+  assert.deepEqual([(await f.bal(0)).spend, (await f.bal(1)).spend], [4600, 400]);
+  // Leo says thanks for the money; Maya sees it.
+  const grp = (await f.leo.state()).log[0].grp;
+  assert.equal((await f.maya.act('thank', { grp })).status, 404);
+  assert.equal((await f.leo.act('thank', { grp })).status, 200); assert.equal((await f.leo.act('thank', { grp })).status, 200);
+  assert.deepEqual((await f.maya.state()).log[0].thanks.map((x) => x.name), ['Leo']);
+  assert.equal((await f.maya.state()).log[0].other, f.l);
+  // Over the daily limit, paying waits for a parent. Declining there closes the ask; cancelling puts it back.
+  await f.leo.act('askFor', { people: [f.m], amount: 1500, note: 'Game' });
+  const g = (await asks(f.maya))[0].id;
+  assert.equal((await f.maya.act('payAsk', { id: g, jar: 'spend' })).waiting, true);
+  assert.equal((await asks(f.maya))[0].status, 'checking');
+  await f.maya.act('cancelRequest', { id: (await f.maya.state()).requests[0].id });
+  assert.equal((await asks(f.maya))[0].status, 'waiting');
+  await f.maya.act('payAsk', { id: g, jar: 'spend' });
+  assert.equal((await f.mom.act('approveRequest', { id: (await f.mom.state()).requests[0].id })).status, 200);
+  assert.equal((await asks(f.leo)).at(-1).status, 'paid');
+  assert.deepEqual([(await f.bal(0)).spend, (await f.bal(1)).spend], [3100, 1900]);
+  // Splitting $10 three ways, me included: two people owe $3.33 and I cover the odd cent.
+  await f.leo.act('askFor', { people: [f.m, pat], amount: 1000, note: 'Gift for Dad', split: true, includeMe: true });
+  const s = (await asks(f.leo)).filter((x) => x.note === 'Gift for Dad');
+  assert.deepEqual(s.map((x) => x.amount), [333, 333]);
+  assert.equal((await f.mom.act('payAsk', { id: s.find((x) => x.payer === pat).id })).status, 200);
+  assert.equal((await f.bal(1)).spend, 2233);
+  assert.equal((await f.maya.act('declineAsk', { id: s.find((x) => x.payer === f.m).id })).status, 200);
+  await f.mom.act('askFor', { people: [f.m, f.l], amount: 1001, note: 'Movie', split: true });
+  assert.deepEqual((await asks(f.mom)).filter((x) => x.note === 'Movie').map((x) => x.amount), [501, 500]);
+  for (const bad of [{ people: [] }, { people: [f.l] }, { amount: 0 }, { note: '' }]) assert.equal((await f.leo.act('askFor', { people: [f.m], amount: 100, note: 'x', ...bad })).status, 400);
+  await f.app.close();
+});
+
+test("FamZoo's own layout: signs, declined lines, cards, points and moves", async () => {
+  const text = `Date,Description/Memo,Type,Status,Amount,Decline Amount,Decline Message,Entry Mode,Account
+12/19/2026 03:12:00,Weekly savings interest / 0.27% of $30.00,Interest Received,Settled,$0.08,,,,Long Term Savings [IOU] (Maia)
+12/18/2026 10:12:00,SHOP,Purchase,Declined,$0.00,-$7.27,INCORRECT PIN,Mobile Tap,Maia's Spending [***1234] (Maia)
+12/17/2026 10:12:00,SHOP,Purchase Return,Settled,$5.85,,,,Maia's Spending [***1234] (Maia)
+12/16/2026 10:12:00,SHOP,Purchase,Settled,-$9.00,,,,Maia's Spending [***1234] (Maia)
+12/15/2026 10:12:02,Transfer from Business for Maia: Moving cash,Transfer In,Settled,$20.00,,,,General Spending [IOU] (Maia)
+12/15/2026 10:12:00,Transfer to General Spending for Maia: Moving cash,Transfer Out,Settled,-$20.00,,,,Business [IOU] (Maia)
+12/14/2026 10:12:00,Transfer to General Spending for Leo: Candy,Transfer Out,Settled,-$2.00,,,,Business [IOU] (Maia)
+12/13/2026 10:12:00,Lawns,IOU Credit,Settled,$50.00,,,,Business [IOU] (Maia)
+12/01/2026 00:12:00,Start Balance,Start Balance,Settled,$708.00,,,,Clothes [IOU] (Maia)
+12/01/2026 00:12:00,Start Balance,Start Balance,Settled,$30.00,,,,Long Term Savings [IOU] (Maia)
+12/01/2026 00:12:00,Start Balance,Start Balance,Settled,$0.00,,,,Business [IOU] (Maia)
+12/01/2026 00:12:00,Start Balance,Start Balance,Settled,$13.00,,,,Reward Points [IOU] (Leo)
+`, r = read(text);
+  assert.deepEqual(r.accounts.map((a) => [a.label, a.sum, a.card, a.interest]), [['Leo / Reward Points', 1300, false, false], ['Maia / Business', 2800, false, false], ['Maia / Clothes', 70800, false, false], ['Maia / General Spending', 2000, false, false], ['Maia / Long Term Savings', 3008, false, true], ["Maia / Maia's Spending (card ..1234)", -315, true, false]]);
+  assert.deepEqual([r.bad.length, r.still, JSON.stringify(r.accounts).includes('SHOP')], [0, 1, true]);
+  const kids = [{ id: 1, name: 'Maya', username: 'maya', jars: [['spend', 'Spend'], ['save', 'Save'], ['give', 'Give']].map(([key, name]) => ({ key, name })) }];
+  assert.deepEqual(r.accounts.slice(1, 5).map((a) => { const s = suggest(a.label, kids); return [s.child, s.jar, s.name, s.hustle]; }), [[1, null, 'Business', true], [1, null, 'Clothes', false], [1, 'spend', 'Spending', false], [1, 'save', 'Savings', false]]);
+  assert.equal(suggest('Leo / Reward Points', [{ ...kids[0], name: 'Leo', username: 'leo' }]).points, true);
+  // Moving money to her own spending isn't a business cost. Paying Leo is.
+  const f = await family(), biz = r.accounts[1];
+  await f.mom.call('/api/import', { file: 'x', dry: false, accounts: [{ label: biz.label, child: f.m, newJar: { name: 'Business', kind: 'hustle' } }], rows: biz.rows.map((x) => [0, x.day, x.c, x.note, x.own]) });
+  const j = (await f.maya.state()).kids[0].jars.at(-1);
+  assert.deepEqual([j.came, j.went, (await f.bal()).jar4], [5000, 200, 2800]);
+  await f.app.close();
+});
+
+test('monthly allowance: paid on the 1st once, through a restart, and when switching', async () => {
+  const f = await family(), { password, username, ...plan } = kid({ rate: 0 }), edit = (o) => f.mom.act('editChild', { ...plan, child: f.m, ...o });
+  assert.equal((await edit({ allowance: 2000, monthly: true })).status, 200);
+  assert.equal((await f.mom.state()).kids[0].next, '2027-01-01');
+  assert.equal((await edit({ allowance: 2000, monthly: true, weekday: 2 })).status, 200); // the weekday doesn't matter now
+  f.c.now = new Date('2026-12-31T23:59:00'); f.app.tick();
+  assert.equal((await f.bal()).spend, 0);
+  f.c.now = new Date('2027-01-01T00:01:00'); f.app.tick(); f.app.tick();
+  assert.deepEqual(await f.bal(), { spend: 1000, save: 800, give: 200 });
+  assert.equal((await f.mom.state()).log.find((g) => g.child === f.m).note, 'Monthly allowance');
+  await f.app.close();
+  const g = await boot(f.dir, '2027-03-15T08:00:00'), k = () => g.app.bank.state({ id: 1, role: 'parent' }).kids[0];
+  assert.deepEqual([k().bal.spend, k().next], [3000, '2027-04-01']);
+  g.app.bank.act({ id: 1, role: 'parent' }, 'editChild', { ...plan, child: f.m, seen: g.app.bank.seenChild(f.m), monthly: false });
+  assert.equal(k().next, '2027-03-20');
+  await g.app.close();
+});
+
+// Imports a file the way the screen does, and returns the preview and the real result.
+function importer(f, jar = 'spend') {
+  return (files, only = null, o = {}, to = () => ({ child: f.m, jar })) => {
+    const tables = files.map((t) => readTable(parseCsv(t))), body = tables.flatMap((t) => t.body), names = tables.flatMap((t, i) => t.body.map(() => `file${i}`));
+    const all = readEntries({ body, map: tables[0].map, files: names }).accounts, accounts = [], rows = [];
+    for (const a of all) if (!only || a.label === only) { for (const x of a.rows) rows.push([accounts.length, x.day, x.c, x.note, x.own]); accounts.push({ label: a.id, unnamed: a.unnamed, from: a.start?.day ?? null, end: a.end, ...to(a) }); }
+    const go = (dry) => f.app.bank.importRows({ id: 1, role: 'parent' }, { file: 'x.csv', accounts, rows, ...o }, dry);
+    const p = go(true), r = p.added ? go(false) : p;
+    assert.deepEqual(r, p, 'the preview matched'); return r;
+  };
+}
+const HEAD = 'Date,Account,Description,Amount,Balance\n';
+
+test('importing: four ways a balance could come out wrong', async () => {
+  const months = ['01/05/2026,Fun,Jan,$100.00,$100.00', '02/05/2026,Fun,Feb,$30.00,$130.00', '06/05/2026,Fun,Jun,$10.00,$140.00', '07/05/2026,Fun,Jul,$5.00,$145.00'];
+  let f = await family(), go = importer(f);
+  go([HEAD + months[2]]); assert.equal((await f.bal()).spend, 14000);
+  const longer = go([HEAD + months.slice(0, 3).join('\n')]); assert.equal((await f.bal()).spend, 14000, 'longer after shorter');
+  assert.equal(longer.jars[0].file, 14000);
+  // Newer, then undo in order, then everything again.
+  go([HEAD + months.slice(1).join('\n')]); assert.equal((await f.bal()).spend, 14500);
+  const ids = (await f.mom.state()).imports.map((x) => x.id);
+  assert.equal((await f.mom.act('undoImport', { id: ids.at(-1) })).status, 409);
+  for (const [i, want] of [[0, 14000], [1, 14000], [2, 0]]) { assert.equal((await f.mom.act('undoImport', { id: ids[i] })).status, 200); assert.equal((await f.bal()).spend, want); }
+  go([HEAD + months.join('\n')]); assert.equal((await f.bal()).spend, 14500, 'undone, then the full file');
+  await f.app.close();
+  // Two cards with the same name.
+  f = await family(); go = importer(f);
+  const cards = HEAD + '01/05/2026,Card [***1111] (Maya),A,$10.00,$10.00\n01/06/2026,Card [***2211] (Maya),B,$7.00,$7.00\n01/06/2026,Card [***2299] (Maya),C,$1.00,$1.00\n';
+  assert.deepEqual(read(cards).accounts.map((a) => [a.label, a.end]), [['Maya / Card (card ..1111)', 1000], ['Maya / Card (card ..2211)', 700], ['Maya / Card (card ..2299)', 100]]);
+  go([cards]); assert.equal((await f.bal()).spend, 1800);
+  await f.app.close();
+  // No account column: a new file name doesn't matter, and two children can have the same entries.
+  f = await family(); go = importer(f);
+  const plain = 'Date,Description,Amount\n01/05/2026,Allowance,45.00\n';
+  go([plain]); assert.equal(go([plain], null, { file: 'export (1).csv' }).added, 0); assert.equal((await f.bal()).spend, 4500);
+  f.app.bank.importRows({ id: 1, role: 'parent' }, { file: 'x', accounts: [{ label: 'x', unnamed: true, child: f.l, jar: 'spend' }], rows: [[0, '2026-01-05', 4500, 'Allowance']] }, false);
+  assert.equal((await f.bal(1)).spend, 4500);
+  // Two overlapping files at once, with real twins inside each.
+  const twin = (d) => `${d},Fun,Gum,-$1.00,`, a = HEAD + [twin('01/05/2026'), twin('01/05/2026'), twin('01/06/2026')].join('\n'), b = HEAD + [twin('01/06/2026'), twin('01/07/2026')].join('\n');
+  assert.equal(read(a).accounts[0].rows.length, 3); assert.equal(go([a, b]).added, 4); assert.equal((await f.bal()).spend, 4500 - 400);
+  await f.app.close();
+});
+
+test('importing: any mix of downloads, in any order, ends at the newest balance', async () => {
+  let seed = 11; const R = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n, usd = (c) => (c < 0 ? '-' : '') + '$' + (Math.abs(c) / 100).toFixed(2);
+  for (let round = 0; round < (Number(process.env.ROUNDS) || 12); round++) {
+    const f = await family(), go = importer(f), style = round % 3, all = []; let bal = 12500 + R(9000), when = new Date(Date.UTC(2025, 0, 1));
+    for (let i = 0; i < 40; i++) { when = new Date(when.getTime() + R(4) * 864e5); const c = (R(2) ? 1 : -1) * (100 + R(3) * 100); bal += c; all.push({ d: when.toISOString().slice(0, 10), c, n: ['Gum', 'Chore'][R(2)], bal }); }
+    // A download covers whole days, or in every other round stops partway through its last day. Style 0 has balances, 1 has a FamZoo start line, 2 has both and is newest first.
+    const file = (from, to) => { const l = all.filter((x, i) => x.d >= from && (typeof to === 'number' ? i <= to : x.d <= to)); if (!l.length) return null; const s = `${l[0].d},Fun,Start Balance,${usd(l[0].bal - l[0].c)},`; const out = [...(style ? [s] : []), ...l.map((x) => `${x.d},Fun,${x.n},${usd(x.c)},${style === 1 ? '' : usd(x.bal)}`)]; if (style === 2) out.reverse(); return { text: HEAD + out.join('\n'), end: l.at(-1).bal, last: all.indexOf(l.at(-1)) }; };
+    let newest = null;
+    for (let k = 0; k < 5; k++) {
+      const [p, q] = [R(40), R(40)].sort((x, y) => x - y), x = file(all[p].d, round % 2 ? q : all[q].d); if (!x) continue;
+      go([x.text]); if (!newest || x.last >= newest.last) newest = x;
+      assert.equal((await f.bal()).spend, newest.end, `round ${round}, import ${k}`);
+      if (R(4) === 0) { const m = (await f.mom.state()).imports.find((i) => !i.undone), before = (await f.bal()).spend; if (m && m.entries && go([x.text]).added === 0) { const r = f.app.db.prepare('SELECT COUNT(*) AS n FROM import_accounts').get().n; assert.ok(r); assert.equal((await f.bal()).spend, before); } }
+    }
+    const whole = file(all[0].d, all.at(-1).d); go([whole.text]);
+    assert.equal((await f.bal()).spend, whole.end);
+    const live = f.app.db.prepare("SELECT COUNT(*) AS n FROM ledger WHERE kind = 'import' AND schedule_key NOT LIKE '%|opening#%'").get().n;
+    assert.equal(live, 40, 'every entry exactly once');
+    await f.app.close();
+  }
+});
+
+test('importing: an earlier download from the same day never becomes the newest balance', async () => {
+  const f = await family(), go = importer(f), row = (d, n, c, b) => `${d},Fun,${n},${c},${b}`;
+  const dec = [row('12/01/2025', 'Start', '$70.00', '$70.00'), row('12/20/2025', 'Gift', '$30.00', '$100.00')], ten = row('03/05/2026', 'Chore', '$10.00', '$110.00'), out = row('03/05/2026', 'Toy', '-$30.00', '$80.00');
+  for (const lines of [[ten, out], [...dec, ten], dec, [...dec, ten, out]]) { go([HEAD + lines.join('\n')]); assert.equal((await f.bal()).spend, 8000); }
+  await f.app.close();
+});
+
+test('a failed upgrade leaves the old database untouched', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jar-')), path = join(dir, 'dimbledime.db'), old = openDb(path, 2);
+  old.exec('CREATE TABLE thanks (x)'); old.close(); // the last step will trip over this
+  assert.throws(() => openDb(path), /already exists/);
+  const again = openDb(path, 2);
+  assert.equal(again.prepare('PRAGMA user_version').get().user_version, 2);
+  assert.ok(again.prepare("SELECT 1 FROM pragma_table_info('plans') WHERE name = 'spend'").get()); again.close();
+});
+
+test('the app says which version it is', async () => {
+  const f = await family();
+  assert.equal((await f.maya.state()).version, JSON.parse(readFileSync(join(import.meta.dirname, '../package.json'), 'utf8')).version);
+  assert.equal((await f.person().state()).version, undefined);
+  await f.app.close();
+});
+
+test('importing: accounts that share a name stay apart, whichever files are loaded', async () => {
+  // Two children, a file each, both with "Savings" and some identical entries.
+  let f = await family(), go = importer(f, 'save');
+  const M = HEAD + '01/05/2026,Savings,Allowance,$100.00,$100.00\n01/12/2026,Savings,Allowance,$110.00,$210.00', L = HEAD + '01/05/2026,Savings,Allowance,$100.00,$100.00\n01/13/2026,Savings,Toy,-$50.00,$50.00', leo = () => ({ child: f.l, jar: 'save' });
+  go([M]); go([L], null, {}, leo);
+  assert.deepEqual([(await f.bal(0)).save, (await f.bal(1)).save], [21000, 5000]);
+  assert.equal(go([L], null, {}, leo).added, 0);
+  // Undoing one child's import doesn't depend on the other's.
+  assert.equal((await f.mom.act('undoImport', { id: (await f.mom.state()).imports.at(-1).id })).status, 200);
+  assert.deepEqual([(await f.bal(0)).save, (await f.bal(1)).save], [0, 5000]);
+  await f.app.close();
+  // One child with two "Savings": both at once, then only one; and one file at a time.
+  const iou = ['01/05/2026,Savings [IOU] (Maya),A,$20.00,$20.00', '02/05/2026,Savings [IOU] (Maya),B,$5.00,$25.00'], bank = '01/05/2026,Savings [Bank] (Maya),A,$100.00,$100.00\n01/06/2026,Savings [Bank] (Maya),C,$7.00,$107.00';
+  const to = (a) => ({ child: f.m, jar: a.id.includes('[bank]') ? 'spend' : 'save' });
+  assert.deepEqual(read(HEAD + [...iou, bank].join('\n')).accounts.map((a) => a.label), ['Maya / Savings', 'Maya / Savings (Bank)']);
+  for (const order of [[[iou[0], bank], [iou[0], iou[1]]], [[iou[0]], [bank], [iou[1]]], [[bank], iou]]) {
+    f = await family(); go = importer(f);
+    for (const lines of order) go([HEAD + lines.join('\n')], null, {}, to);
+    assert.deepEqual([(await f.bal()).save, (await f.bal()).spend], [2500, 10700]);
+    // The next import knows where they went.
+    const l = (await f.mom.state()).linked; assert.deepEqual(l.filter((x) => x.name.includes('[iou]')).map((x) => [x.child, x.jar]).at(-1), [f.m, 'save']);
+    assert.deepEqual((await f.maya.state()).linked, []);
+    await f.app.close();
+  }
+  // Names that differ only in long numbers, or that contain the separators used inside keys.
+  const ids = read(HEAD + ['Acct 111122223333', 'Acct 999922223333', 'a|b', 'a%7cb', 'a/b'].map((n) => `01/05/2026,${n},A,$1.00,$1.00`).join('\n')).accounts.map((a) => a.id);
+  assert.equal(new Set(ids).size, 5); assert.ok(!ids.join().includes('11112222'));
+  f = await family(); go = importer(f);
+  for (const n of ['a|b', 'a%7cb', 'a/b', 'a', 'a|b|2026-01-05']) assert.equal(go([`${HEAD}01/05/2026,${n},A,$1.00,$1.00`]).added, 1, n);
+  assert.equal((await f.bal()).spend, 500);
+  await f.app.close();
+});
+
+test('importing: two children with same-named accounts, random files in any order', async () => {
+  let seed = 23; const R = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n, usd = (c) => (c < 0 ? '-' : '') + '$' + (Math.abs(c) / 100).toFixed(2);
+  for (let round = 0; round < (Number(process.env.ROUNDS) || 8); round++) {
+    const f = await family(), go = importer(f), balances = round % 2, list = [];
+    // The same names for both children, with nothing in the file saying whose they are.
+    for (const child of [f.m, f.l]) for (const [name, jar] of [['Savings [IOU]', 'save'], ['Savings [Bank]', 'spend'], ['Card ***1111', 'spend'], ['Card ***2211', 'give']]) {
+      let bal = 3000 + R(5000), when = new Date(Date.UTC(2026, 0, 1)); const rows = [], first = bal;
+      for (let i = 0; i < 12; i++) { when = new Date(when.getTime() + R(4) * 864e5); const c = (R(2) ? 1 : -1) * (100 + R(2) * 100); bal += c; rows.push({ d: when.toISOString().slice(0, 10), c, n: 'Gum', bal }); }
+      list.push({ child, name, jar, rows, first, newest: null });
+    }
+    const load = (child, pick, p, q) => {
+      const lines = [], used = [];
+      for (const x of list.filter((y) => y.child === child && pick(y))) {
+        const l = x.rows.filter((r) => r.d >= x.rows[p].d && r.d <= x.rows[q].d); used.push([x, l.at(-1)]);
+        if (!balances) lines.push(`${l[0].d},${x.name},Start Balance,${usd(l[0].bal - l[0].c)},`);
+        for (const r of l) lines.push(`${r.d},${x.name},${r.n},${usd(r.c)},${balances ? usd(r.bal) : ''}`);
+      }
+      if (!lines.length) return;
+      go([HEAD + lines.join('\n')], null, {}, (a) => ({ child, jar: list.find((x) => x.name.toLowerCase() === a.id).jar }));
+      for (const [x, r] of used) if (!x.newest || r.d >= x.newest.d) x.newest = r;
+    };
+    const check = async (why) => { for (const [i, child] of [f.m, f.l].entries()) for (const jar of ['spend', 'save', 'give']) assert.equal((await f.bal(i))[jar], list.filter((x) => x.child === child && x.jar === jar).reduce((s, x) => s + (x.newest?.bal ?? 0), 0), `${why}, ${jar}`); };
+    for (let k = 0; k < 8; k++) { const [p, q] = [R(12), R(12)].sort((x, y) => x - y), mask = 1 + R(15); load([f.m, f.l][R(2)], (y) => mask & (1 << (list.indexOf(y) % 4)), p, q); await check(`round ${round}, import ${k}`); }
+    for (const child of [f.m, f.l]) load(child, () => true, 0, 11);
+    await check(`round ${round}, everything`);
+    assert.equal(f.app.db.prepare("SELECT COUNT(*) AS n FROM ledger WHERE kind = 'import' AND schedule_key NOT LIKE '%|opening#%'").get().n, 96, 'every entry exactly once');
+    await f.app.close();
+  }
+});
+
+test('file addresses change with their contents, and every address works', async () => {
+  const f = await family(), get = async (p) => { const r = await fetch(f.base + p); return { status: r.status, text: await r.text() }; };
+  const { version } = JSON.parse(readFileSync(join(import.meta.dirname, '../package.json'), 'utf8')), page = (await get('/')).text, refs = (t) => [...t.matchAll(/["'(]\.?(\/[\w./-]+\?v=[0-9a-f]{10})["')]/g)].map((m) => m[1]);
+  assert.ok(page.includes(`name="app-version" content="${version}"`));
+  assert.deepEqual(refs(page).map((r) => r.split('?')[0]).sort(), ['/app.js', '/favicon-48.png', '/icon-192.png', '/manifest.webmanifest', '/style.css']);
+  const app = (await get(refs(page).find((r) => r.startsWith('/app.js')))).text, manifest = (await get(refs(page).find((r) => r.startsWith('/manifest')))).text;
+  assert.deepEqual(refs(app).map((r) => r.split('?')[0]), ['/import.js']); assert.ok(app.includes("register('/sw.js')"), 'the service worker keeps one address');
+  assert.equal(JSON.parse(manifest).icons.length, 3); assert.equal(refs(manifest).length, 3);
+  for (const r of [...refs(page), ...refs(app), ...refs(manifest), '/sw.js', '/app.js']) assert.equal((await get(r)).status, 200, r);
+  assert.ok(!`${page}${app}`.includes('content="__VERSION__"'));
+  await f.app.close();
+});
+
+const at = (f, s) => { f.c.now = new Date(s); f.app.tick(); };
+test('taking turns: three chores, three children, changing every Monday', async () => {
+  const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' }));
+  const ids = (await f.mom.state()).kids.map((k) => k.id), who = async () => Object.fromEntries((await f.mom.state()).chores.filter((c) => c.status === 'todo').map((c) => [c.title, ids.indexOf(c.child)]));
+  // Added on a Tuesday. Each starts with a different child.
+  for (const [i, title] of ['Dishes', 'Trash', 'Floors'].entries()) assert.equal((await f.mom.act('addChore', { title, pay: 0, cost: 0, every: 'week', kids: [...ids.slice(i), ...ids.slice(0, i)] })).status, 200);
+  assert.deepEqual(await who(), { Dishes: 0, Trash: 1, Floors: 2 });
+  assert.deepEqual((await f.maya.state()).coming, [{ title: 'Floors', day: '2026-12-28' }]);
+  at(f, '2026-12-27T23:59:00'); assert.deepEqual(await who(), { Dishes: 0, Trash: 1, Floors: 2 });
+  // Through New Year and both clock changes, every Monday moves everyone on by one.
+  for (let w = 1; w <= 50; w++) {
+    const d = new Date(2026, 11, 21 + 7 * w, 0, 1); at(f, d); const now = await who();
+    assert.deepEqual(now, { Dishes: w % 3, Trash: (1 + w) % 3, Floors: (2 + w) % 3 }, d.toString());
+    at(f, new Date(2026, 11, 27 + 7 * w, 23, 59)); assert.deepEqual(await who(), now);
+  }
+  // Off for five weeks: only the current week is dealt, to the right child.
+  at(f, new Date(2026, 11, 21 + 7 * 55, 8)); assert.deepEqual(await who(), { Dishes: 55 % 3, Trash: 56 % 3, Floors: 57 % 3 });
+  // Changing the day keeps this week as it is.
+  const before = await who(); assert.equal((await f.mom.act('setWeekDay', { day: 3 })).status, 200); assert.deepEqual(await who(), before);
+  assert.equal((await f.maya.act('setWeekDay', { day: 1 })).status, 403);
+  // It ends on Monday as before. The next turn runs to the Wednesday after that, then every Wednesday.
+  const week = (n) => ({ Dishes: n % 3, Trash: (n + 1) % 3, Floors: (n + 2) % 3 });
+  for (const [day, n] of [[27, 55], [28, 56], [36, 56], [37, 57], [43, 57], [44, 58], [51, 59]]) { at(f, new Date(2026, 11, day + 7 * 55, 0, 1)); assert.deepEqual(await who(), week(n), 'day ' + day); }
+  await f.app.close();
+});
+
+test('a chore waiting for approval stays with whoever did it when turns change', async () => {
+  const f = await family(), mine = async (p) => (await p.state()).chores.map((c) => [c.title, c.status]);
+  await f.mom.act('addChore', { title: 'Dishes', pay: 200, cost: 150, every: 'week', kids: [f.m, f.l] });
+  await f.maya.act('finishChore', { id: (await f.maya.state()).chores[0].id });
+  at(f, '2026-12-28T08:00:00');
+  assert.deepEqual([await mine(f.maya), await mine(f.leo)], [[['Dishes', 'waiting']], [['Dishes', 'todo']]]);
+  assert.equal((await f.mom.act('approveChore', { id: (await f.maya.state()).chores[0].id })).status, 200);
+  assert.deepEqual([(await f.bal(0)).spend, (await f.bal(1)).spend], [600 + 100, 600]); // the allowance came on Saturday
+  // Leo doesn't do it. It is only marked, and a parent decides. Maya has the new turn.
+  at(f, '2027-01-04T08:00:00');
+  assert.deepEqual([await mine(f.maya), await mine(f.leo)], [[['Dishes', 'todo']], [['Dishes', 'late']]]);
+  const late = (await f.mom.state()).chores.find((c) => c.status === 'late'), had = (await f.bal(1)).spend;
+  assert.equal((await f.leo.act('finishChore', { id: late.id })).status, 409);
+  assert.equal((await f.mom.act('missChore', { id: late.id, amount: 150, jar: 'spend', to: f.m })).status, 200);
+  assert.equal((await f.bal(1)).spend, had - 150);
+  assert.equal((await f.mom.act('missChore', { id: late.id, amount: 150, jar: 'spend' })).status, 409);
+  // Without a cost there is nothing to decide, so it just moves on.
+  const p = (await f.mom.state()).plans[0]; await f.mom.act('editChore', { ...p, cost: 0 });
+  at(f, '2027-01-11T08:00:00'); assert.ok((await f.mom.state()).chores.every((c) => c.status !== 'late'));
+  await f.app.close();
+});
+
+test('daily, certain days, monthly, once, as needed and seasonal chores', async () => {
+  const f = await family(), add = (o) => f.mom.act('addChore', { pay: 100, cost: 0, kids: [f.m], ...o }), todo = async (p = f.maya) => (await p.state()).chores.filter((c) => c.status === 'todo').map((c) => c.title).sort();
+  const did = async (title) => { const i = (await f.maya.state()).chores.find((c) => c.title === title && c.status === 'todo').id; assert.equal((await f.maya.act('finishChore', { id: i })).status, 200); assert.equal((await f.mom.act('approveChore', { id: i })).status, 200); };
+  await add({ title: 'Bed', every: 'days', days: 127 }); await add({ title: 'Homework', every: 'days', days: 62 }); await add({ title: 'Windows', every: 'month' }); await add({ title: 'Garage', every: 'once' });
+  await add({ title: 'Shovel', every: 'need', from: 11, to: 3 }); await add({ title: 'Mow', every: 'week', from: 4, to: 10 });
+  assert.deepEqual(await todo(), ['Bed', 'Garage', 'Homework', 'Shovel', 'Windows']);
+  await did('Bed'); await did('Windows'); await did('Shovel');
+  assert.deepEqual(await todo(), ['Garage', 'Homework', 'Shovel'], 'shoveling is ready again right away');
+  at(f, '2026-12-23T00:01:00'); assert.deepEqual(await todo(), ['Bed', 'Garage', 'Homework', 'Shovel']);
+  at(f, '2026-12-26T09:00:00'); assert.deepEqual(await todo(), ['Bed', 'Garage', 'Shovel'], 'no homework on Saturday');
+  at(f, '2027-01-01T00:01:00'); assert.deepEqual(await todo(), ['Bed', 'Garage', 'Homework', 'Shovel', 'Windows']);
+  await did('Garage'); at(f, '2027-01-15T09:00:00'); assert.ok(!(await todo()).includes('Garage')); assert.ok(!(await f.mom.state()).plans.some((c) => c.title === 'Garage'));
+  at(f, '2027-03-31T23:00:00'); assert.ok((await todo()).includes('Shovel')); assert.ok(!(await todo()).includes('Mow'));
+  at(f, '2027-04-01T00:01:00'); assert.ok(!(await todo()).includes('Shovel')); assert.ok((await todo()).includes('Mow'), 'mowing starts with its season, even midweek');
+  at(f, '2027-11-08T09:00:00'); assert.ok(!(await todo()).includes('Mow')); assert.ok((await todo()).includes('Shovel'));
+  // A monthly chore changes hands on the 1st; one that is needed follows the week.
+  await add({ title: 'Car', every: 'month', kids: [f.m, f.l] }); await add({ title: 'Leaves', every: 'need', kids: [f.l, f.m] });
+  assert.ok((await todo()).includes('Car')); assert.deepEqual(await todo(f.leo), ['Leaves']);
+  at(f, '2027-11-15T09:00:00'); assert.ok((await todo()).includes('Leaves')); assert.deepEqual(await todo(f.leo), []);
+  at(f, '2027-12-01T09:00:00'); assert.deepEqual((await todo(f.leo)).filter((x) => x === 'Car'), ['Car']); assert.ok(!(await todo()).includes('Car'));
+  for (const bad of [{ title: '' }, { title: 'x', every: 'yearly' }, { title: 'x', every: 'days', days: 0 }, { title: 'x', every: 'week', from: 4 }, { title: 'x', every: 'week', from: 0, to: 13 }, { title: 'x', every: 'once', kids: [f.m, f.l] }, { title: 'x', every: 'week', kids: [] }, { title: 'x', every: 'week', pay: -1 }]) assert.equal((await add(bad)).status, 400, JSON.stringify(bad));
+  assert.equal((await add({ title: 'x', every: 'week', kids: [999] })).status, 404);
+  await f.app.close();
+});
+
+test('editing, removing and archiving around chores', async () => {
+  const f = await family(), S = async () => (await f.mom.state());
+  await f.mom.act('addChore', { title: 'Dishes', pay: 200, cost: 0, every: 'week', kids: [f.m, f.l] });
+  let p = (await S()).plans[0]; assert.deepEqual([p.kids, p.turns], [[f.m, f.l], '2026-12-28']);
+  assert.equal((await f.maya.act('editChore', { ...p, pay: 9900 })).status, 403);
+  await f.mom.act('editChore', { ...p, kids: [f.l, f.m], pay: 250 });
+  assert.deepEqual((await S()).chores.map((c) => [c.child, c.pay, c.status]), [[f.l, 250, 'todo']]);
+  // Saving with no change mid-rotation doesn't move anyone's turn.
+  at(f, '2026-12-28T08:00:00'); p = (await S()).plans[0]; assert.deepEqual(p.kids, [f.m, f.l]); await f.mom.act('editChore', p); assert.equal((await S()).chores[0].child, f.m);
+  at(f, '2027-01-04T08:00:00'); assert.equal((await S()).chores[0].child, f.l);
+  // Finished work survives edits and removal, and is paid once.
+  await f.leo.act('finishChore', { id: (await S()).chores[0].id }); await f.mom.act('editChore', { ...(await S()).plans[0], pay: 300 });
+  assert.deepEqual((await S()).chores.map((c) => c.status), ['waiting']);
+  const id = (await S()).plans[0].id; assert.equal((await f.mom.act('removeChore', { id })).status, 200); assert.equal((await f.mom.act('removeChore', { id })).status, 404);
+  const w = (await S()).chores; assert.deepEqual(w.map((c) => c.status), ['waiting']);
+  assert.equal((await f.mom.act('approveChore', { id: w[0].id })).status, 200); assert.equal((await f.mom.act('approveChore', { id: w[0].id })).status, 409); assert.deepEqual((await S()).chores, []);
+  // Added out of season, the child picked goes first when the season opens. Saving again keeps that.
+  await f.mom.act('addChore', { title: 'Mow', every: 'week', from: 4, to: 10, kids: [f.l, f.m] });
+  let m = (await S()).plans.at(-1); assert.deepEqual([m.on, m.kids, m.turns], [false, [f.l, f.m], '2027-04-01']); await f.mom.act('editChore', m); m = (await S()).plans.at(-1); assert.deepEqual(m.kids, [f.l, f.m]);
+  const g = await family(); await g.mom.act('addChore', { title: 'Mow', every: 'week', from: 4, to: 10, kids: [g.l, g.m] });
+  at(g, '2027-04-01T00:01:00'); assert.deepEqual((await g.mom.state()).chores.map((c) => c.child), [g.l]);
+  at(g, '2027-04-05T00:01:00'); assert.deepEqual((await g.mom.state()).chores.filter((c) => c.status === 'todo').map((c) => c.child), [g.m]); await g.app.close();
+  await f.mom.act('removeChore', { id: m.id });
+  // An archived child is passed over.
+  await f.mom.act('addChore', { title: 'Trash', every: 'week', kids: [f.m, f.l] }); await f.mom.act('archiveChild', { child: f.m });
+  for (const d of ['2027-01-11', '2027-01-18']) { at(f, d + 'T08:00:00'); assert.deepEqual((await S()).chores.filter((c) => c.status === 'todo').map((c) => c.child), [f.l]); }
+  await f.app.close();
+});
+
+test('chores from an older version carry on', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jar-')), old = openDb(join(dir, 'dimbledime.db'), 4);
+  old.exec(`INSERT INTO users (id, role, username, name, pass) VALUES (1,'parent','pat','Pat','a:b'), (2,'child','maya','Maya','a:b');
+    INSERT INTO plans (child, allowance, weekday, rate, next_allowance, next_interest) VALUES (2,0,6,0,'2027-01-02','2027-01-01');
+    INSERT INTO jars (child, key, name, color, kind, pct) VALUES (2,'spend','Spend','orange','spend',100),(2,'save','Save','blue','save',0),(2,'give','Give','pink','give',0);
+    INSERT INTO chores (id, child, title, pay, weekly, status, back_on, active, cost, missed) VALUES (1,2,'Todo',100,1,'todo',NULL,1,50,0),(2,2,'Waiting',200,1,'waiting',NULL,1,0,0),(3,2,'Paid',300,1,'done','2026-12-29',1,0,0),(4,2,'Gone',400,1,'todo',NULL,0,0,0),(5,2,'Single',500,0,'todo',NULL,1,0,0),(6,2,'Missed',600,1,'done','2026-12-29',1,0,1);`);
+  old.exec(`INSERT INTO chores (id, child, title, pay, weekly, status, back_on, active, cost, missed) VALUES (7,2,'Friday',700,1,'done','2026-12-25',1,0,0)`); // approved last Friday, so this week's is still to do
+  old.close();
+  const g = await boot(dir), S = () => g.app.bank.state({ id: 1, role: 'parent' }), view = () => S().chores.map((c) => [c.title, c.pay, c.status, c.missed]);
+  assert.deepEqual(view(), [['Todo', 100, 'todo', 0], ['Waiting', 200, 'waiting', 0], ['Paid', 300, 'done', 0], ['Single', 500, 'todo', 0], ['Missed', 600, 'done', 1], ['Friday', 700, 'todo', 0]]);
+  g.app.bank.act({ id: 1, role: 'parent' }, 'approveChore', S().chores[1]); assert.equal(S().kids[0].bal.spend, 200);
+  g.c.now = new Date('2026-12-28T00:01:00'); g.app.tick();
+  assert.deepEqual(view(), [['Todo', 100, 'late', 0], ['Todo', 100, 'todo', 0], ['Waiting', 200, 'todo', 0], ['Paid', 300, 'todo', 0], ['Single', 500, 'todo', 0], ['Missed', 600, 'todo', 0], ['Friday', 700, 'todo', 0]]);
+  assert.equal(S().kids[0].bal.spend, 200, 'no money moved by itself');
+  await g.app.close();
+});
+
+test('a form left open can never charge or pay the wrong child', async () => {
+  const f = await family(), S = () => f.mom.state(), miss = (id) => f.mom.act('missChore', { id, amount: 500, jar: 'spend' });
+  await f.mom.act('add', { child: f.l, amount: 2000, jar: 'spend' }); await f.mom.act('add', { child: f.m, amount: 2000, jar: 'spend' });
+  const had = [(await f.bal(0)).spend, (await f.bal(1)).spend];
+  // Given to someone else while the form was open.
+  await f.mom.act('addChore', { title: 'Dishes', pay: 100, cost: 500, every: 'week', kids: [f.m] }); let old = (await S()).chores[0].id;
+  await f.mom.act('editChore', { ...(await S()).plans[0], kids: [f.l] }); assert.equal((await miss(old)).status, 404);
+  // Removed, and another chore added.
+  old = (await S()).chores[0].id; await f.mom.act('removeChore', { id: (await S()).plans[0].id }); await f.mom.act('addChore', { title: 'Trash', pay: 100, cost: 500, every: 'week', kids: [f.m] });
+  assert.equal((await miss(old)).status, 404); assert.equal((await f.leo.act('finishChore', { id: old })).status, 404);
+  // An as-needed chore that moved to the next child overnight.
+  await f.mom.act('addChore', { title: 'Shovel', pay: 100, cost: 500, every: 'need', kids: [f.m, f.l] }); old = (await S()).chores.find((c) => c.title === 'Shovel');
+  at(f, '2026-12-24T08:00:00'); assert.equal((await S()).chores.find((c) => c.title === 'Shovel').id, old.id, 'nothing changes midweek');
+  assert.deepEqual([(await f.bal(0)).spend, (await f.bal(1)).spend], had);
+  at(f, '2026-12-28T00:01:00'); const now = (await S()).chores.find((c) => c.title === 'Shovel'); assert.deepEqual([old.child, now.child], [f.m, f.l]); assert.equal((await miss(old.id)).status, 404);
+  assert.ok((await S()).log.every((g) => g.kind !== 'missed'));
+  await f.app.close();
+});
+
+test('a parent is asked about every late chore, for three weeks', async () => {
+  const f = await family(), late = async () => (await f.mom.state()).chores.filter((c) => c.status === 'late').map((c) => c.title);
+  for (const [title, every] of [['Car', 'month'], ['Dishes', 'week'], ['Bed', 'days']]) await f.mom.act('addChore', { title, pay: 0, cost: 100, every, days: 4, kids: [f.m] }); // Bed: Tuesdays
+  at(f, '2026-12-23T08:00:00'); assert.deepEqual(await late(), ['Bed']);
+  at(f, '2027-01-01T08:00:00'); assert.deepEqual(await late(), ['Car', 'Dishes', 'Bed']);
+  at(f, '2027-01-02T08:00:00'); const car = (await f.mom.state()).chores.find((c) => c.title === 'Car' && c.status === 'late');
+  at(f, '2027-01-21T23:00:00'); assert.ok((await late()).includes('Car')); at(f, '2027-01-22T00:01:00'); assert.ok(!(await late()).includes('Car'));
+  assert.equal((await f.mom.act('missChore', { id: car.id, amount: 100, jar: 'spend' })).status, 409);
+  // Off for six weeks: the last turn dealt is still put to a parent.
+  at(f, '2027-03-05T08:00:00'); assert.ok((await late()).includes('Car')); assert.ok((await late()).includes('Dishes'));
+  await f.app.close();
+});
+
+test('editing a chore leaves finished work as it was', async () => {
+  const f = await family(), S = () => f.mom.state();
+  await f.mom.act('addChore', { title: 'Mow', pay: 1000, cost: 0, every: 'week', kids: [f.m] }); await f.maya.act('finishChore', { id: (await S()).chores[0].id });
+  await f.mom.act('editChore', { ...(await S()).plans[0], title: 'Water plants', pay: 100, kids: [f.l] });
+  const w = (await S()).chores.find((c) => c.status === 'waiting'); assert.deepEqual([w.title, w.pay, w.child], ['Mow', 1000, f.m]);
+  const had = (await f.bal(0)).spend; assert.equal((await f.mom.act('approveChore', { id: w.id })).status, 200);
+  assert.equal((await f.bal(0)).spend, had + 500); assert.ok((await S()).log.some((g) => g.note === 'Chore: Mow')); assert.ok(!(await S()).log.some((g) => g.note.includes('Water')));
+  at(f, '2026-12-28T08:00:00'); assert.deepEqual((await S()).chores.map((c) => [c.title, c.pay, c.child]), [['Water plants', 100, f.l]]);
+  await f.app.close();
+});
+
+test('not yet gives the same child through the next day', async () => {
+  const f = await family(), mine = async (p) => (await p.state()).chores.map((c) => c.status).sort();
+  await f.mom.act('addChore', { title: 'Dishes', pay: 200, cost: 0, every: 'week', kids: [f.m, f.l] }); await f.maya.act('finishChore', { id: (await f.maya.state()).chores[0].id });
+  at(f, '2026-12-28T18:00:00'); const id = (await f.maya.state()).chores[0].id; await f.mom.act('redoChore', { id });
+  assert.deepEqual([await mine(f.maya), await mine(f.leo)], [['todo'], ['todo']]);
+  at(f, '2026-12-29T20:00:00'); await f.mom.act('editChore', { ...(await f.mom.state()).plans[0], pay: 300 }); assert.equal((await f.maya.act('finishChore', { id })).status, 200);
+  await f.mom.act('redoChore', { id }); at(f, '2026-12-31T00:01:00'); assert.deepEqual(await mine(f.maya), []);
+  // The same for a chore that was removed, and one that is needed.
+  await f.leo.act('finishChore', { id: (await f.leo.state()).chores[0].id }); await f.mom.act('removeChore', { id: (await f.mom.state()).plans[0].id });
+  await f.mom.act('redoChore', { id: (await f.leo.state()).chores[0].id }); assert.deepEqual(await mine(f.leo), ['todo']); at(f, '2027-01-02T00:01:00'); assert.deepEqual(await mine(f.leo), []);
+  await f.mom.act('addChore', { title: 'Shovel', pay: 200, cost: 0, every: 'need', kids: [f.m, f.l] }); await f.maya.act('finishChore', { id: (await f.maya.state()).chores[0].id });
+  at(f, '2027-01-04T08:00:00'); await f.mom.act('redoChore', { id: (await f.maya.state()).chores[0].id }); assert.deepEqual([await mine(f.maya), await mine(f.leo)], [['todo'], ['todo']]);
+  at(f, '2027-01-06T00:01:00'); assert.deepEqual([await mine(f.maya), await mine(f.leo)], [[], ['todo']]);
+  await f.app.close();
+});
+
+test('changing the turn day never changes who goes first in a season', async () => {
+  const f = await family(), b = f.app.bank, p = b.one("SELECT id, role FROM users WHERE role = 'parent'");
+  b.act(p, 'addChore', { title: 'Mow', every: 'week', from: 4, to: 10, kids: [f.l, f.m] }); b.act(p, 'addChore', { title: 'Dishes', every: 'week', kids: [f.m, f.l] });
+  for (let i = 0; i < 60; i++) for (let day = 0; day < 7; day++) {
+    at(f, new Date(2026, 11, 22 + i, 8)); const was = b.plans().map((c) => c.kids); b.act(p, 'setWeekDay', { day }); assert.deepEqual(b.plans().map((c) => c.kids), was);
+  }
+  await f.app.close();
+});
+
+test('an archived child keeps their place when a chore is edited', async () => {
+  const f = await family(), b = f.app.bank;
+  await f.mom.act('addChore', { title: 'Dishes', every: 'week', kids: [f.m, f.l] }); await f.mom.act('archiveChild', { child: f.m });
+  await f.mom.act('editChore', { ...(await f.mom.state()).plans[0], pay: 100 });
+  b.run('UPDATE users SET active = 1 WHERE id = ?', f.m); assert.deepEqual(b.plans()[0].kids.toSorted(), [f.m, f.l].toSorted());
+  await f.app.close();
+});
+
+// Found in review before release.
+test('saving an edit leaves sent-back work with the child who has it', async () => {
+  const f = await family(), S = () => f.mom.state(), todo = async () => (await S()).chores.filter((c) => c.status === 'todo').map((c) => [c.title, c.child, c.pay]);
+  await f.mom.act('addChore', { title: 'Shovel', pay: 500, cost: 200, every: 'need', kids: [f.m, f.l] }); await f.maya.act('finishChore', { id: (await S()).chores[0].id });
+  at(f, '2026-12-28T08:00:00'); await f.mom.act('redoChore', { id: (await S()).chores[0].id });
+  await f.mom.act('editChore', (await S()).plans[0]); assert.deepEqual(await todo(), [['Shovel', f.m, 500], ['Shovel', f.l, 500]]);
+  at(f, '2026-12-30T08:00:00'); assert.deepEqual(await todo(), [['Shovel', f.l, 500]]);
+  // The same within a week, unless the child is taken off the chore.
+  await f.mom.act('removeChore', { id: (await S()).plans[0].id }); await f.mom.act('addChore', { title: 'Dishes', pay: 200, cost: 0, every: 'week', kids: [f.m, f.l] });
+  const id = (await S()).chores[0].id; await f.maya.act('finishChore', { id }); await f.mom.act('redoChore', { id });
+  await f.mom.act('editChore', { ...(await S()).plans[0], pay: 300 }); assert.deepEqual(await todo(), [['Dishes', f.m, 200]]);
+  await f.mom.act('editChore', { ...(await S()).plans[0], kids: [f.l] }); assert.deepEqual(await todo(), [['Dishes', f.l, 300]]);
+  await f.app.close();
+});
+
+test('changing the turn day never touches turns that have started, or skips a week', async () => {
+  const f = await family(), b = f.app.bank, raw = () => b.all('SELECT * FROM turns ORDER BY id').map((x) => ({ ...x }));
+  await f.mom.act('addChore', { title: 'Dishes', pay: 100, cost: 200, every: 'week', kids: [f.m, f.l] }); await f.maya.act('finishChore', { id: 1 }); await f.mom.act('approveChore', { id: 1 });
+  at(f, '2026-12-27T08:00:00'); const was = raw();
+  for (const day of [0, 3, 6, 0, 1, 0]) { assert.equal((await f.mom.act('setWeekDay', { day })).status, 200); assert.deepEqual(raw(), was); }
+  at(f, '2026-12-28T00:01:00'); assert.deepEqual((await f.mom.state()).chores.map((c) => [c.child, c.status, c.ends]), [[f.l, 'todo', '2027-01-10']]);
+  // Every pair of days, changed on every day of the week: turns alternate, start on the new day, and are never under a week or over 13 days.
+  for (let to = 0; to < 7; to++) for (let i = 0; i < 7; i++) {
+    b.act({ id: 1, role: 'parent' }, 'setWeekDay', { day: to }); let w = b.week();
+    for (let n = 0; n < 4; n++) { const x = b.week(w.end), len = (Date.parse(x.end) - Date.parse(x.start)) / 864e5; assert.equal(x.n, w.n + 1); assert.equal(x.start, w.end); assert.ok(len >= 7 && len <= 13); if (n) { assert.equal(len, 7); assert.equal(new Date(x.start + 'T12:00:00').getDay(), to); } w = x; }
+    at(f, new Date(+f.c.now + 864e5));
+  }
+  await f.app.close();
+});
+
+test('whoever is picked gets the first turn that is really due', async () => {
+  for (const day of [0, 1, 5, 6]) for (const start of ['2026-12-22', '2026-12-26', '2026-12-27']) {
+    const f = await family(), b = f.app.bank, first = async (title) => { for (let i = 0; i < 200; i++) { const c = (b.catchUp(), b.turnsFor({ id: 0, role: 'parent' })).find((x) => x.title === title); if (c) return c.child; f.c.now = new Date(+f.c.now + 864e5); } };
+    at(f, start + 'T08:00:00'); await f.mom.act('setWeekDay', { day });
+    await f.mom.act('addChore', { title: 'Mow', every: 'days', days: 65, from: 4, to: 10, kids: [f.l, f.m] }); await f.mom.act('addChore', { title: 'Bed', every: 'days', days: 62, kids: [f.l, f.m] });
+    assert.deepEqual([await first('Bed'), await first('Mow')], [f.l, f.l], `${day} ${start}`); await f.app.close();
+  }
+});
+
+test('removing a chore keeps late turns, and archiving a child frees theirs', async () => {
+  const f = await family(), S = () => f.mom.state(), view = async () => (await S()).chores.map((c) => [c.title, c.child, c.status]);
+  await f.mom.act('addChore', { title: 'Dishes', pay: 0, cost: 200, every: 'week', kids: [f.m, f.l] });
+  at(f, '2026-12-28T08:00:00'); await f.mom.act('removeChore', { id: (await S()).plans[0].id }); assert.deepEqual(await view(), [['Dishes', f.m, 'late']]);
+  assert.equal((await f.mom.act('missChore', { id: (await S()).chores[0].id, amount: 200, jar: 'spend' })).status, 200); assert.deepEqual(await view(), []);
+  await f.mom.act('addChore', { title: 'Trash', pay: 0, cost: 200, every: 'week', kids: [f.m, f.l] }); at(f, '2027-01-04T08:00:00');
+  assert.deepEqual(await view(), [['Trash', f.m, 'late'], ['Trash', f.l, 'todo']]);
+  await f.mom.act('archiveChild', { child: f.l }); assert.deepEqual(await view(), [['Trash', f.m, 'late'], ['Trash', f.m, 'todo']]);
+  await f.mom.act('archiveChild', { child: f.m }); assert.deepEqual(await view(), []);
+  at(f, '2027-01-12T08:00:00'); for (const child of [f.m, f.l]) f.app.bank.run('UPDATE users SET active = 1 WHERE id = ?', child); f.app.tick();
+  assert.equal((await S()).chores.length, 1); assert.equal((await S()).chores[0].status, 'todo'); assert.equal((await S()).log.filter((g) => g.kind === 'missed').length, 1);
+  // Work waiting for a parent doesn't block an as-needed chore for the others once its child is archived.
+  await f.mom.act('addChore', { title: 'Shovel', every: 'need', kids: [f.m, f.l] });
+  f.app.bank.act({ id: f.m, role: 'child' }, 'finishChore', (await S()).chores.find((c) => c.title === 'Shovel'));
+  const id = (await S()).chores.find((c) => c.title === 'Shovel').id;
+  await f.mom.act('archiveChild', { child: f.m }); assert.deepEqual((await view()).filter((c) => c[0] === 'Shovel'), [['Shovel', f.l, 'todo']]);
+  assert.equal((await f.mom.act('redoChore', { id })).status, 409);
+  await f.app.close();
+});
+
+test('archiving a child and bringing them back leaves the rotation as it was', async () => {
+  for (const gone of [0, 1, 2]) for (const weeks of [0, 1, 2, 3, 5]) {
+    const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' }));
+    const b = f.app.bank, p = { id: 1, role: 'parent' }, kids = b.state(p).kids.map((k) => k.id), who = () => Object.fromEntries(b.state(p).chores.filter((c) => c.status === 'todo').map((c) => [c.title, c.child]));
+    for (const [i, title] of ['Dishes', 'Trash', 'Floors'].entries()) b.act(p, 'addChore', { title, pay: 100, every: 'week', kids: [...kids.slice(i), ...kids.slice(0, i)] });
+    at(f, '2026-12-30T08:00:00'); const was = who(); b.act(p, 'archiveChild', { child: kids[gone] });
+    for (const [title, k] of Object.entries(who())) assert.ok(was[title] === kids[gone] ? k !== kids[gone] : k === was[title], 'only their own turn moves');
+    if (weeks) at(f, new Date(+f.c.now + weeks * 7 * 864e5));
+    const held = who(); for (const c of b.plans()) { assert.equal(c.kids[0], held[c.title]); b.act(p, 'editChore', { ...c, pay: 300 }); } assert.deepEqual(who(), held, 'a new price moves nobody');
+    b.act(p, 'restore', { id: kids[gone] }); assert.deepEqual(who(), held); for (const c of b.plans()) { assert.equal(c.kids[0], held[c.title]); b.act(p, 'editChore', { ...c, pay: 400 }); } assert.deepEqual(who(), held);
+    for (let w = 0; w < 7; w++) { at(f, new Date(+f.c.now + 7 * 864e5)); const n = weeks + w + 2; assert.deepEqual(who(), { Dishes: kids[n % 3], Trash: kids[(n + 1) % 3], Floors: kids[(n + 2) % 3] }); }
+    await f.app.close();
+  }
+});
+
+test('changing the turn day never skips a child, whichever days a chore is on', async () => {
+  const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' }));
+  const b = f.app.bank, p = { id: 1, role: 'parent' }, kids = b.state(p).kids.map((k) => k.id);
+  for (let d = 0; d < 7; d++) b.act(p, 'addChore', { title: 'Day ' + d, every: 'days', days: 1 << d, kids }); b.act(p, 'addChore', { title: 'Weekly', every: 'week', kids });
+  const last = {};
+  for (let i = 0; i < 400; i++) {
+    b.catchUp(); for (const c of b.turnsFor(p)) if (c.status === 'todo') { const was = last[c.title]; if (was && was !== c.child) assert.equal(c.child, kids[(kids.indexOf(was) + 1) % 3], `${c.title} on ${b.today()}`); last[c.title] = c.child; }
+    if (i % 9 === 4) b.act(p, 'setWeekDay', { day: (i * 5) % 7 });
+    f.c.now = new Date(+f.c.now + 864e5);
+  }
+  await f.app.close();
+});
+
+test('an archived child gets the same place back after an edit', async () => {
+  const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' }));
+  const P = async () => (await f.mom.state()).plans[0], [m, l, a] = (await f.mom.state()).kids.map((k) => k.id);
+  await f.mom.act('addChore', { title: 'Dishes', pay: 100, every: 'week', kids: [m, l, a] });
+  for (const gone of [l, a, m]) { const was = (await P()).kids; await f.mom.act('archiveChild', { child: gone }); await f.mom.act('editChore', { ...(await P()), pay: 200 + gone }); await f.mom.act('restore', { id: gone }); const now = (await P()).kids, i = was.indexOf(now[0]); assert.deepEqual(now, [...was.slice(i), ...was.slice(0, i)]); }
+  await f.app.close();
+});
+
+// Found in review before release.
+test('a chore changed to one-time is a new job', async () => {
+  for (const later of ['2026-12-30', '2026-12-25']) {
+    const f = await family(), S = () => f.mom.state(), done = async () => { const id = (await S()).chores.find((c) => c.status === 'todo').id; await f.maya.act('finishChore', { id }); await f.mom.act('approveChore', { id }); };
+    await f.mom.act('addChore', { title: 'Dishes', pay: 100, every: 'week', kids: [f.m, f.l] }); await done();
+    at(f, later + 'T08:00:00'); await f.mom.act('editChore', { ...(await S()).plans[0], title: 'Attic', every: 'once', kids: [f.m] });
+    const open = async () => (await S()).chores.filter((c) => c.title === 'Attic').map((c) => c.status);
+    for (const d of ['2026-12-31', '2027-01-20', '2027-02-20']) { at(f, d + 'T08:00:00'); assert.deepEqual(await open(), ['todo']); assert.equal((await S()).plans.length, 1); }
+    // Finished long after it was added, it still shows as done for a week.
+    await done(); at(f, '2027-02-26T08:00:00'); assert.deepEqual(await open(), ['done']); at(f, '2027-02-27T08:00:00'); assert.equal((await S()).plans.length, 0);
+    await f.app.close();
+  }
+});
+
+test('finished work of an archived child waits for them, without holding up the others', async () => {
+  for (const every of ['days', 'week', 'month', 'need']) {
+    const f = await family(), S = () => f.mom.state(); await f.mom.act('addChore', { title: 'Dishes', pay: 200, every, days: 127, kids: [f.m, f.l] });
+    const id = (await S()).chores[0].id; await f.maya.act('finishChore', { id }); await f.mom.act('archiveChild', { child: f.l }); await f.mom.act('archiveChild', { child: f.m }); await f.mom.act('restore', { id: f.l });
+    assert.deepEqual((await S()).chores.map((c) => [c.child, c.status]), [[f.l, 'todo']], every);
+    await f.mom.act('restore', { id: f.m }); const had = (await f.bal(0)).spend; assert.equal((await f.mom.act('approveChore', { id })).status, 200); assert.equal((await f.bal(0)).spend, had + 100);
+    await f.app.close();
+  }
+});
+
+test('sent-back work runs out the same way whatever happens to the chore', async () => {
+  // [how often, what a parent does next, what it becomes]. Before or after "not yet" makes no difference.
+  for (const [every, next, end] of [['need', 'remove', []], ['week', 'remove', ['late']], ['week', 'need', ['late']], ['need', 'week', []], ['week', 'once', ['late']]]) for (const first of [true, false]) {
+    const f = await family(), S = () => f.mom.state(), change = async () => { const c = (await S()).plans[0]; return next === 'remove' ? f.mom.act('removeChore', { id: c.id }) : f.mom.act('editChore', { ...c, every: next, kids: [f.m] }); };
+    await f.mom.act('addChore', { title: 'Dishes', cost: 200, every, kids: [f.m, f.l] }); const id = (await S()).chores[0].id; await f.maya.act('finishChore', { id });
+    at(f, '2026-12-28T08:00:00'); if (first) await change(); assert.equal((await f.mom.act('redoChore', { id })).status, 200); if (!first) await change();
+    const mine = async () => (await S()).chores.filter((c) => c.id === id && c.status !== 'done').map((c) => c.status); assert.deepEqual(await mine(), ['todo']);
+    at(f, '2026-12-29T23:00:00'); assert.deepEqual(await mine(), ['todo']); at(f, '2026-12-30T00:01:00'); assert.deepEqual(await mine(), end, [every, next, first].join());
+    await f.app.close();
+  }
+});
+
+test('end dates, new prices and upcoming turns', async () => {
+  const f = await family(), S = () => f.mom.state(), c = async (title) => (await S()).chores.find((x) => x.title === title);
+  await f.mom.act('addChore', { title: 'Shovel', pay: 200, every: 'need', kids: [f.m, f.l] }); await f.mom.act('addChore', { title: 'Attic', pay: 200, every: 'once', kids: [f.m] }); await f.mom.act('addChore', { title: 'Dishes', pay: 200, every: 'week', kids: [f.m, f.l] });
+  assert.deepEqual([(await c('Shovel')).ends, (await c('Attic')).ends, (await c('Dishes')).ends], ['2026-12-28', null, '2026-12-28']);
+  for (const title of ['Shovel', 'Dishes']) { const { id } = await c(title); await f.maya.act('finishChore', { id }); await f.mom.act('redoChore', { id }); assert.equal((await c(title)).ends, '2026-12-28'); await f.mom.act('editChore', { ...(await S()).plans.find((x) => x.title === title), pay: 500 }); assert.equal((await c(title)).pay, 200); }
+  at(f, '2026-12-24T00:01:00'); for (const title of ['Shovel', 'Dishes']) assert.deepEqual([(await c(title)).child, (await c(title)).pay], [f.m, 500]);
+  // A season that opens midweek shows up beforehand, for the right child.
+  await f.mom.act('addChore', { title: 'Mow', every: 'week', from: 4, to: 10, kids: [f.m, f.l] }); const mow = async (p) => (await p.state()).coming.filter((x) => x.title === 'Mow').map((x) => x.day);
+  at(f, '2027-03-20T08:00:00'); assert.deepEqual([await mow(f.maya), await mow(f.leo)], [[], []]); at(f, '2027-03-31T08:00:00'); assert.deepEqual([await mow(f.maya), await mow(f.leo)], [['2027-04-01'], []]); at(f, '2027-04-01T08:00:00'); assert.deepEqual([await mow(f.maya), await mow(f.leo)], [[], ['2027-04-05']]);
+  await f.app.close();
+});
+
+// Found in review before release.
+test('a form left open during the upgrade still means the same child', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jar-')), old = openDb(join(dir, 'dimbledime.db'), 4);
+  old.exec(`INSERT INTO users (id, role, username, name, pass) VALUES (1,'parent','pat','Pat','a:b'), (2,'child','maya','Maya','a:b'), (3,'child','ben','Ben','a:b');
+    INSERT INTO plans (child, allowance, weekday, rate, next_allowance, next_interest) VALUES (2,0,6,0,'2027-01-02','2027-01-01'),(3,0,6,0,'2027-01-02','2027-01-01');
+    INSERT INTO jars (child, key, name, color, kind, pct) VALUES (2,'spend','Spend','orange','spend',100),(2,'save','Save','blue','save',0),(2,'give','Give','pink','give',0),(3,'spend','Spend','orange','spend',100),(3,'save','Save','blue','save',0),(3,'give','Give','pink','give',0);
+    INSERT INTO chores (id, child, title, pay, weekly, status, back_on, active, cost, missed) VALUES (1,2,'Gone',100,1,'todo',NULL,0,0,0),(2,2,'Maya''s',200,1,'waiting',NULL,1,0,0),(3,3,'Ben''s',300,1,'waiting',NULL,1,0,0),(4,3,'Late',300,1,'todo',NULL,1,0,0),(9,3,'Gone too',900,1,'waiting',NULL,0,0,0);`);
+  old.close();
+  const g = await boot(dir), b = g.app.bank, p = { id: 1, role: 'parent' }, bal = () => b.state(p).kids.map((k) => k.bal.spend);
+  const now = (id) => b.state(p).chores.find((c) => c.id === id); assert.throws(() => b.act(p, 'approveChore', { id: 2 }), { status: 409 }); // the old page doesn't say what it saw
+  b.act(p, 'approveChore', now(2)); assert.deepEqual(bal(), [200, 0]);
+  b.act({ id: 3, role: 'child' }, 'finishChore', now(4)); assert.equal(b.state(p).chores.find((c) => c.title === 'Late').status, 'waiting');
+  b.act(p, 'approveChore', now(3)); assert.deepEqual(bal(), [200, 300]);
+  // Ids of chores that were already removed never come to mean anything else.
+  for (let i = 0; i < 8; i++) b.act(p, 'addChore', { title: 'New ' + i, pay: 500, cost: 0, every: 'week', kids: [2] });
+  for (const id of [1, 9]) for (const [who, action] of [[p, 'approveChore'], [p, 'missChore'], [{ id: 2, role: 'child' }, 'finishChore']]) assert.throws(() => b.act(who, action, { id, amount: 100, jar: 'spend' }), { status: 404 });
+  assert.ok(b.state(p).chores.filter((c) => c.title.startsWith('New')).every((c) => c.id > 9)); assert.deepEqual(bal(), [200, 300]);
+  await g.app.close();
+});
+
+test('an as-needed chore moves on while finished work waits for a parent', async () => {
+  const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' }));
+  const S = () => f.mom.state(), kids = (await S()).kids.map((k) => k.id), view = async () => (await S()).chores.filter((c) => c.status !== 'done').map((c) => [c.child, c.status]);
+  await f.mom.act('addChore', { title: 'Shovel', pay: 200, every: 'need', kids }); const id = (await S()).chores[0].id; await f.maya.act('finishChore', { id });
+  at(f, '2026-12-27T23:00:00'); assert.deepEqual(await view(), [[kids[0], 'waiting']]);
+  await f.mom.act('setWeekDay', { day: 3 });
+  at(f, '2026-12-28T00:01:00'); assert.deepEqual(await view(), [[kids[0], 'waiting'], [kids[1], 'todo']]);
+  at(f, '2027-01-05T08:00:00'); assert.deepEqual(await view(), [[kids[0], 'waiting'], [kids[1], 'todo']]);
+  at(f, '2027-01-06T08:00:00'); assert.deepEqual(await view(), [[kids[0], 'waiting'], [kids[2], 'todo']]);
+  const had = (await f.bal(0)).spend; assert.equal((await f.mom.act('approveChore', { id })).status, 200); assert.equal((await f.bal(0)).spend, had + 100); assert.deepEqual(await view(), [[kids[2], 'todo']]);
+  // One child: a new week is a new chance. Sent back, the old one runs out without leaving two behind.
+  await f.mom.act('removeChore', { id: (await S()).plans[0].id }); await f.mom.act('addChore', { title: 'Sweep', pay: 200, every: 'need', kids: [kids[0]] }); const s = (await S()).chores[0].id;
+  await f.maya.act('finishChore', { id: s }); at(f, '2027-01-13T08:00:00'); assert.deepEqual((await view()).map((x) => x[1]), ['waiting', 'todo']);
+  await f.mom.act('redoChore', { id: s }); assert.deepEqual((await view()).map((x) => x[1]), ['todo', 'todo']); at(f, '2027-01-15T00:01:00'); assert.deepEqual((await view()).map((x) => x[1]), ['todo']);
+  await f.app.close();
+});
+
+// Found in review before release.
+test('an edit form left open is refused once the chore has moved on', async () => {
+  const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' }));
+  const S = () => f.mom.state(), kids = (await S()).kids.map((k) => k.id), P = async (t = 'Dishes') => (await S()).plans.find((c) => c.title === t), who = async () => (await S()).chores.filter((c) => c.status === 'todo').map((c) => c.child);
+  for (const [i, title] of ['Dishes', 'Trash', 'Floors'].entries()) await f.mom.act('addChore', { title, pay: 100, every: 'week', kids: [...kids.slice(i), ...kids.slice(0, i)] });
+  const edit = async (form, more = {}) => (await f.mom.act('editChore', { ...form, ...more })).status;
+  // Over a Monday, with or without a change.
+  at(f, '2026-12-27T20:00:00'); let form = await P(); at(f, '2026-12-28T08:00:00'); const now = await who(); assert.equal(await edit(form), 409); assert.equal(await edit(form, { pay: 500 }), 409); assert.deepEqual(await who(), now);
+  assert.equal(await edit(await P(), { pay: 500 }), 200); assert.deepEqual(await who(), now);
+  // A child who came back, or left, in the meantime.
+  await f.mom.act('archiveChild', { child: kids[2] }); form = await P(); await f.mom.act('restore', { id: kids[2] }); assert.equal(await edit(form, { pay: 600 }), 409); assert.equal((await P()).kids.length, 3);
+  form = await P(); await f.mom.act('archiveChild', { child: kids[2] }); assert.equal(await edit(form, { pay: 600 }), 409); await f.mom.act('restore', { id: kids[2] });
+  // Another parent saved first. A form that doesn't say what it saw is refused too.
+  form = await P(); assert.equal(await edit(form, { pay: 700 }), 200); assert.equal(await edit(form, { title: 'Plates' }), 409); assert.equal((await P()).pay, 700); assert.equal(await edit(await P(), { seen: undefined }), 409);
+  for (let w = 1; w < 7; w++) { at(f, new Date(2026, 11, 28 + 7 * w, 8)); assert.deepEqual((await who()).toSorted(), kids.toSorted()); }
+  await f.app.close();
+});
+
+test('sent-back as-needed work never costs the next child a day, or comes back later', async () => {
+  for (const day of [1, 3]) {
+    const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' }));
+    const S = () => f.mom.state(), kids = (await S()).kids.map((k) => k.id), view = async () => (await S()).chores.filter((c) => c.status !== 'done').map((c) => [c.child, c.status]);
+    await f.mom.act('setWeekDay', { day }); await f.mom.act('addChore', { title: 'Shovel', pay: 200, every: 'need', kids });
+    at(f, '2026-12-27T18:00:00'); let id = (await S()).chores[0].id; await f.maya.act('finishChore', { id }); await f.mom.act('redoChore', { id }); assert.deepEqual(await view(), [[kids[0], 'todo']]);
+    at(f, '2026-12-28T00:01:00'); assert.deepEqual(await view(), [[kids[0], 'todo'], [kids[1], 'todo']]);
+    at(f, '2026-12-29T00:01:00'); assert.deepEqual(await view(), [[kids[1], 'todo']]); await f.app.close();
+  }
+  // One child, whose newer turn is waiting or already paid when the old one runs out.
+  for (const pay of [false, true]) {
+    const f = await family(), S = () => f.mom.state(), open = async () => (await S()).chores.filter((c) => c.status !== 'done').map((c) => c.status), fin = async (id) => assert.equal((await f.maya.act('finishChore', { id })).status, 200);
+    await f.mom.act('addChore', { title: 'Shovel', pay: 200, every: 'need', kids: [f.m] }); at(f, '2026-12-27T18:00:00'); const id = (await S()).chores[0].id; await fin(id); await f.mom.act('redoChore', { id });
+    at(f, '2026-12-28T08:00:00'); assert.deepEqual(await open(), ['todo', 'todo']); const next = (await S()).chores.find((c) => c.id !== id).id; await fin(next); if (pay) await f.mom.act('approveChore', { id: next });
+    at(f, '2026-12-29T08:00:00'); assert.ok(!(await S()).chores.some((c) => c.id === id)); assert.deepEqual(await open(), pay ? ['todo'] : ['waiting']); await f.app.close();
+  }
+});
+
+// Found in review before release.
+test('no chore button works on something that has changed since it was drawn', async () => {
+  const setup = async (o = {}) => { const f = await family(); await f.mom.act('add', { child: f.m, amount: 5000, jar: 'spend' }); await f.mom.act('addChore', { title: 'Dishes', pay: 100, cost: 200, every: 'week', kids: [f.m, f.l], ...o }); const S = () => f.mom.state(); return { ...f, S, one: async () => (await S()).chores[0], p: async () => (await S()).plans[0] }; };
+  const refused = async (f, who, action, old, more = {}) => { const before = JSON.stringify([(await f.S()).chores, (await f.S()).plans, (await f.S()).log]); const r = await who.act(action, { id: old.id, seen: old.seen, ...more }); assert.equal(r.status, 409, action); assert.equal(JSON.stringify([(await f.S()).chores, (await f.S()).plans, (await f.S()).log]), before); };
+  // Approve, after it was sent back, given a new price and done again.
+  let f = await setup(), old; await f.maya.act('finishChore', await f.one()); old = await f.one(); await f.mom.act('redoChore', old); await f.mom.act('editChore', { ...(await f.p()), pay: 1000 });
+  at(f, '2026-12-24T08:00:00'); await f.maya.act('finishChore', await f.one()); assert.equal((await f.one()).pay, 1000); await refused(f, f.mom, 'approveChore', old); await refused(f, f.mom, 'redoChore', old); await f.app.close();
+  // Missed, Done and Remove, after a new name and cost, and after a new schedule.
+  f = await setup(); old = await f.one(); let plan = await f.p(); await f.mom.act('editChore', { ...plan, title: 'Garage', cost: 0 });
+  await refused(f, f.mom, 'missChore', old, { amount: 200, jar: 'spend' }); await refused(f, f.maya, 'finishChore', old); await refused(f, f.mom, 'removeChore', plan);
+  plan = await f.p(); await f.mom.act('editChore', { ...plan, every: 'month', kids: [f.l] }); await refused(f, f.mom, 'removeChore', plan); assert.equal((await f.S()).plans.length, 1); await f.app.close();
+  // Missed, after the child finished it, including letting a late one go.
+  f = await setup(); old = await f.one(); await f.maya.act('finishChore', old); await refused(f, f.mom, 'missChore', old, { amount: 200, jar: 'spend' }); await refused(f, f.mom, 'missChore', old, { amount: 0 }); await f.app.close();
+  // Missed from last week, when the same child still has an as-needed chore.
+  f = await setup({ every: 'need', kids: [f.m] }); old = await f.one(); at(f, '2026-12-29T08:00:00'); await refused(f, f.mom, 'missChore', old, { amount: 200, jar: 'spend' }); await f.app.close();
+  // Nothing said at all.
+  f = await setup(); for (const action of ['missChore', 'finishChore']) await refused(f, action === 'finishChore' ? f.maya : f.mom, action, { id: (await f.one()).id, seen: null }, { amount: 0 }); await f.app.close();
+});
+
+test('an action just after midnight works on the new day, and open pages hear about it', async () => {
+  const f = await family(), S = () => f.mom.state(); await f.mom.act('addChore', { title: 'Dishes', pay: 100, cost: 200, every: 'week', kids: [f.m, f.l] }); const p = (await S()).plans[0];
+  f.c.now = new Date('2026-12-28T00:00:10'); // no tick yet
+  assert.throws(() => f.app.bank.act({ id: 1, role: 'parent' }, 'editChore', { ...p, pay: 300 }), { status: 409 });
+  assert.deepEqual((await S()).chores.map((c) => [c.child, c.status]), [[f.m, 'late'], [f.l, 'todo']]);
+  await f.app.close();
+});
+
+test('the child a parent picks has the chore now, whatever came before', async () => {
+  for (const every of ['days', 'week', 'month', 'once', 'need']) for (const before of ['waiting', 'sent back', 'paid']) for (const both of [false, true]) {
+    if (every === 'once' && both) continue;
+    const f = await family(), S = () => f.mom.state(), c = async (id) => (await S()).chores.find((x) => x.id === id), what = [every, before, both].join();
+    await f.mom.act('addChore', { title: 'Dishes', pay: 100, cost: 0, every, days: 127, kids: [f.m] }); const id = (await S()).chores[0].id; await f.maya.act('finishChore', { id });
+    const back = () => f.mom.act('redoChore', { id }); if (before === 'paid') await f.mom.act('approveChore', { id }); if (before === 'sent back' && both) await back();
+    assert.equal((await f.mom.act('editChore', { ...(await S()).plans[0], title: 'Garage', pay: 900, kids: both ? [f.l, f.m] : [f.l] })).status, 200);
+    const leo = async () => (await S()).chores.filter((x) => x.child === f.l).map((x) => [x.title, x.pay, x.status]); assert.deepEqual(await leo(), [['Garage', 900, 'todo']], what);
+    if (before === 'waiting') { assert.deepEqual([(await c(id)).title, (await c(id)).pay, (await c(id)).status], ['Dishes', 100, 'waiting'], what); await back(); }
+    if (before === 'paid' || (before === 'sent back' && !both)) { await f.app.close(); continue; }
+    assert.deepEqual([(await c(id)).title, (await c(id)).status], ['Dishes', 'todo'], what);
+    at(f, '2026-12-24T00:01:00'); assert.ok(!(await S()).chores.some((x) => x.child === f.m && x.status !== 'done'), what); assert.equal((await leo()).filter((x) => x[2] === 'todo').length, 1, what);
+    await f.app.close();
+  }
+});
+
+test('archived, restored and sent back never leaves two children with an as-needed chore', async () => {
+  const f = await family(), S = () => f.mom.state(); await f.mom.act('addChore', { title: 'Shovel', pay: 100, every: 'need', kids: [f.m, f.l] }); const id = (await S()).chores[0].id;
+  await f.maya.act('finishChore', { id }); await f.mom.act('archiveChild', { child: f.m }); await f.mom.act('restore', { id: f.m }); await f.mom.act('redoChore', { id });
+  assert.equal((await S()).chores.filter((c) => c.status === 'todo').length, 2); at(f, '2026-12-24T08:00:00'); assert.deepEqual((await S()).chores.map((c) => [c.child, c.status]), [[f.l, 'todo']]);
+  await f.app.close();
+});
+
+test('Spend can go below zero up to the limit a parent sets, and nothing else can', async () => {
+  const f = await family(), S = () => f.mom.state(), set = async (o) => { const k = (await S()).kids[0]; return (await f.mom.act('editChild', { child: f.m, seen: k.seen, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: k.rate, split: k.split, debt: k.debt, debtRate: k.debtRate, ...o })).status; };
+  await f.mom.act('add', { child: f.m, amount: 500, jar: 'spend' }); await f.mom.act('setFreeSend', { amount: 100000 });
+  const pay = async (amount, jar = 'spend') => (await f.maya.act('send', { amount, to: f.l, jar, note: 'x' })).status, bal = async () => (await f.bal(0)).spend;
+  assert.equal(await pay(501), 409, 'off until a parent turns it on');
+  for (const bad of [{ debt: -1 }, { debt: 1.5 }, { debtRate: 101 }, { debtRate: -1 }, { debtRate: '5' }]) assert.equal(await set(bad), 400, JSON.stringify(bad));
+  assert.equal(await set({ debt: 2000, debtRate: 5 }), 200);
+  // The child decides, up to the limit exactly.
+  assert.equal(await pay(2501), 409); assert.equal(await pay(1500), 200); assert.equal(await bal(), -1000); assert.equal((await f.bal(1)).spend, 1500);
+  const no = await f.maya.act('send', { amount: 1001, to: f.l, jar: 'spend', note: 'x' }); assert.equal(no.error, "The Spend jar has -$10.00 and can't go below -$20.00."); assert.equal(await pay(1000), 200); assert.equal(await bal(), -2000); assert.equal(await pay(1), 409);
+  // Every way of taking money follows the same limit, and none works on another jar.
+  for (const [who, action, args] of [[f.mom, 'spend', { child: f.m, amount: 1, jar: 'spend', note: 'x' }], [f.mom, 'transfer', { child: f.m, to: f.l, amount: 1, jar: 'spend' }], [f.maya, 'request', { amount: 1, jar: 'spend', note: 'x' }], [f.maya, 'send', { amount: 1, to: f.l, jar: 'save', note: 'x' }], [f.mom, 'spend', { child: f.m, amount: 1, jar: 'give', note: 'x' }]]) assert.equal((await who.act(action, args)).status, 409, action);
+  // Borrowed money can't be moved into savings.
+  assert.equal(await set({ debt: 5000 }), 200); assert.equal((await f.maya.act('move', { child: f.m, amount: 100, from: 'spend', to: 'save' })).status, 409);
+  assert.equal((await f.maya.act('move', { child: f.m, amount: 100, from: 'spend', to: 'save' })).error, 'The Spend jar is below zero, so there is nothing to take from it.');
+  await f.mom.act('add', { child: f.m, amount: 2100, jar: 'spend' }); assert.equal((await f.maya.act('move', { child: f.m, amount: 101, from: 'spend', to: 'save' })).status, 409); assert.equal((await f.maya.act('move', { child: f.m, amount: 100, from: 'spend', to: 'save' })).status, 200);
+  // A lower limit stops new spending and changes nothing else. Money in always works. Leo has no limit of his own.
+  assert.equal(await pay(3000), 200); assert.equal(await set({ debt: 0 }), 200); assert.equal(await bal(), -3000); assert.equal(await pay(1), 409);
+  await f.mom.act('add', { child: f.m, amount: 100, jar: 'spend' }); assert.equal(await bal(), -2900);
+  assert.equal((await f.leo.act('send', { amount: 999999, to: f.m, jar: 'spend', note: 'x' })).status, 409);
+  assert.equal((await f.maya.act('editChild', { child: f.m, debt: 100000 })).status, 403);
+  await f.app.close();
+});
+
+test('interest on money owed: right amounts, on the 1st, once, and only below zero', async () => {
+  const f = await family(), b = f.app.bank, p = { id: 1, role: 'parent' }, edit = (child, o) => { const k = b.state(p).kids.find((x) => x.id === child); b.act(p, 'editChild', { child, seen: k.seen, name: k.name, allowance: 0, weekday: 6, monthly: false, rate: 10, split: k.split, debt: 100000, debtRate: 5, ...o }); };
+  edit(f.m, {}); edit(f.l, { monthly: true, allowance: 2000, split: { spend: 100, save: 0, give: 0 } });
+  for (const child of [f.m, f.l]) b.act(p, 'spend', { child, amount: 1000, jar: 'spend', note: 'Bike' }); b.act(p, 'add', { child: f.m, amount: 1000, jar: 'save' });
+  const spend = () => b.state(p).kids.map((k) => k.bal.spend), owed = () => b.all("SELECT child, amount, day, note FROM ledger WHERE kind = 'debt' ORDER BY id").map((x) => ({ ...x }));
+  at(f, '2026-12-31T23:59:00'); assert.deepEqual(spend(), [-1000, -1000]);
+  at(f, '2027-01-01T00:01:00'); f.app.tick(); f.app.tick(); // charged before a monthly allowance arrives, like savings interest
+  assert.deepEqual(spend(), [-1050, 950]); assert.deepEqual(owed().map((x) => [x.child, x.amount, x.day]), [[f.m, -50, '2027-01-01'], [f.l, -50, '2027-01-01']]); assert.equal(b.balance(f.m, 'save'), 1100);
+  // Off for three months: charged for each, on top of each other, and never for someone who owes nothing.
+  at(f, '2027-04-15T08:00:00'); assert.deepEqual(owed().filter((x) => x.child === f.m).map((x) => x.amount), [-50, -53, -55, -58]); assert.equal(owed().filter((x) => x.child === f.l).length, 1);
+  // It can pass the limit, and undoing one gives it back.
+  edit(f.m, { debt: 1100 }); at(f, '2027-05-01T08:00:00'); assert.ok(spend()[0] < -1100); const was = spend()[0], g = b.state(p).log.find((x) => x.kind === 'debt'); b.act(p, 'undo', { grp: g.grp }); assert.equal(spend()[0], was - g.parts[0].amount);
+  // No rate, no charge. Paid back, no charge.
+  edit(f.m, { debtRate: 0 }); const n = owed().length; at(f, '2027-06-02T08:00:00'); assert.equal(owed().length, n);
+  edit(f.m, { debtRate: 5 }); b.act(p, 'add', { child: f.m, amount: 5000, jar: 'spend' }); at(f, '2027-07-02T08:00:00'); assert.equal(owed().length, n);
+  await f.app.close();
+});
+
+test("a jar's own history: every entry, running balance, filters, and who may look", async () => {
+  const f = await family(), b = f.app.bank, get = (who, o = {}) => who.call('/api/jar?' + new URLSearchParams({ child: f.m, jar: 'spend', ...o }));
+  await f.mom.act('add', { child: f.m, amount: 2000, jar: 'split', note: 'Birthday' }); await f.mom.act('spend', { child: f.m, amount: 300, jar: 'spend', note: 'Slime' }); await f.mom.act('spend', { child: f.m, amount: 200, jar: 'spend', note: 'Oops' });
+  await f.mom.act('undo', { grp: (await f.mom.state()).log[0].grp }); await f.maya.act('move', { child: f.m, amount: 100, from: 'spend', to: 'save' });
+  let v = await get(f.maya); assert.equal(v.status, 200);
+  assert.deepEqual(v.rows.map((r) => [r.note, r.amount, r.after, r.undone]), [['Moved from Spend to Save', -100, 600, false], ['Undo: Oops', 200, 700, false], ['Oops', -200, 500, true], ['Slime', -300, 700, false], ['Birthday', 1000, 1000, false]]);
+  assert.deepEqual([v.balance, v.month, v.more], [600, { came: 1000, went: 400 }, false]);
+  assert.deepEqual((await get(f.maya, { show: 'in' })).rows.map((r) => [r.amount, r.after]), [[200, 700], [1000, 1000]]); assert.deepEqual((await get(f.maya, { show: 'out' })).rows.map((r) => r.amount), [-100, -200, -300]);
+  assert.deepEqual((await get(f.mom, { jar: 'save' })).rows.map((r) => r.note), ['Moved from Spend to Save', 'Birthday']);
+  v = await get(f.mom, { limit: 2 }); assert.deepEqual([v.rows.length, v.more, v.rows[0].after], [2, true, 600]);
+  // Only their own, only when signed in, and nothing odd gets through.
+  assert.equal((await get(f.leo)).status, 404); assert.equal((await get(f.person())).status, 401);
+  for (const o of [{ jar: 'nope' }, { jar: "spend' OR 1=1 --" }, { child: 'x' }, { child: 1 }]) assert.ok([400, 404].includes((await get(f.mom, o)).status), JSON.stringify(o));
+  // Entries dated earlier but added later still line up with the balance.
+  b.post(f.m, { spend: 5000 }, 'Older', 'import', { day: '2026-01-05' }); v = await get(f.mom); assert.deepEqual([v.rows.at(-1).note, v.rows.at(-1).after, v.rows[0].after, v.balance], ['Older', 5000, 5600, 5600]);
+  await f.app.close();
+});
+
+test('two parents editing the same child: the second is told, and nothing is undone', async () => {
+  const f = await family(), k = (await f.mom.state()).kids[0], form = { child: f.m, seen: k.seen, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: k.rate, split: k.split };
+  assert.equal((await f.mom.act('editChild', { ...form, allowance: 3000 })).status, 200); assert.equal((await f.mom.act('editChild', { ...form, rate: 9 })).status, 409); assert.equal((await f.mom.act('editChild', { ...form, seen: null })).status, 409);
+  const now = (await f.mom.state()).kids[0]; assert.deepEqual([now.allowance, now.rate], [3000, 2]); assert.equal((await f.maya.state()).kids[0].seen, undefined);
+  await f.app.close();
+});
+
+// Found in review before release.
+test('a turn that was sent back and finished again is not the one an old form saw', async () => {
+  const f = await family(), one = async () => (await f.mom.state()).chores[0]; await f.mom.act('addChore', { title: 'Dishes', pay: 100, cost: 200, every: 'week', kids: [f.m, f.l] });
+  await f.maya.act('finishChore', { id: 1 }); const old = await one(); await f.mom.act('redoChore', old); at(f, '2026-12-24T08:00:00'); await f.maya.act('finishChore', { id: 1 });
+  assert.equal((await one()).status, 'waiting'); for (const [action, more] of [['missChore', { amount: 200, jar: 'spend' }], ['approveChore', {}], ['redoChore', {}]]) assert.equal((await f.mom.act(action, { id: old.id, seen: old.seen, ...more })).status, 409, action);
+  assert.equal((await f.mom.act('approveChore', await one())).status, 200); await f.app.close();
+});
+
+test('giving a chore away keeps earlier work as it was, and giving it back asks nobody to do it twice', async () => {
+  for (const every of ['days', 'week', 'month', 'once', 'need']) for (const before of ['waiting', 'paid']) {
+    if (every === 'need' && before === 'paid') continue; // ready again as soon as it's approved, as always
+    const f = await family(), S = () => f.mom.state(), give = async (k) => assert.equal((await f.mom.act('editChore', { ...(await S()).plans[0], kids: [k] })).status, 200);
+    await f.mom.act('addChore', { title: 'Dishes', pay: 100, every, days: 127, kids: [f.m] }); const id = (await S()).chores[0].id, raw = () => { const { day, title, pay, child } = f.app.bank.one('SELECT * FROM turns WHERE id = ?', id); return { day, title, pay, child }; };
+    await f.maya.act('finishChore', { id }); if (before === 'paid') await f.mom.act('approveChore', { id }); const was = raw();
+    await give(f.l); assert.deepEqual(raw(), was); assert.deepEqual((await S()).chores.filter((c) => c.status === 'todo').map((c) => c.child), [f.l], every + before);
+    await give(f.m); assert.deepEqual(raw(), was); assert.deepEqual((await S()).chores.map((c) => [c.id, c.status]), [[id, before === 'paid' ? 'done' : 'waiting']], every + before);
+    // A different job is a new one, even for the same child.
+    await give(f.l); await f.mom.act('editChore', { ...(await S()).plans[0], title: 'Garage', kids: [f.m] }); assert.deepEqual((await S()).chores.filter((c) => c.status === 'todo').map((c) => [c.child, c.title]), [[f.m, 'Garage']], every + before);
+    await f.app.close();
+  }
+  // Two finished jobs, two days apart, keep their own dates.
+  const f = await family(), S = () => f.mom.state(); await f.mom.act('addChore', { title: 'Shovel', pay: 500, every: 'need', kids: [f.m] }); at(f, '2026-12-27T08:00:00'); await f.maya.act('finishChore', { id: 1 }); at(f, '2026-12-28T08:00:00'); await f.maya.act('finishChore', { id: 2 });
+  const days = () => f.app.bank.all('SELECT day FROM turns WHERE child = ? ORDER BY id', f.m).map((x) => x.day), was = days(); await f.mom.act('editChore', { ...(await S()).plans[0], kids: [f.l] }); assert.deepEqual(days(), was); assert.notEqual(was[0], was[1]); await f.app.close();
+});
+
+test('the deadline shown on reassigned work is the real one, and only one of two sent-back turns lives on', async () => {
+  let f = await family(), S = () => f.mom.state(); await f.mom.act('addChore', { title: 'Dishes', cost: 200, every: 'week', kids: [f.m, f.l] }); await f.maya.act('finishChore', { id: 1 }); await f.mom.act('editChore', { ...(await S()).plans[0], kids: [f.l, f.m] }); await f.mom.act('redoChore', { id: 1 });
+  const c = async () => (await S()).chores.find((x) => x.id === 1); assert.deepEqual([(await c()).status, (await c()).ends], ['todo', '2026-12-24']); at(f, '2026-12-23T23:59:00'); assert.equal((await c()).status, 'todo'); at(f, '2026-12-24T00:01:00'); assert.deepEqual([(await c()).status, (await c()).ends], ['late', '2026-12-24']); await f.app.close();
+  f = await family(); S = () => f.mom.state(); await f.mom.act('addChore', { title: 'Shovel', every: 'need', kids: [f.m, f.l] }); await f.maya.act('finishChore', { id: 1 }); await f.mom.act('archiveChild', { child: f.m }); await f.leo.act('finishChore', { id: 2 }); await f.mom.act('restore', { id: f.m });
+  for (const id of [1, 2]) assert.equal((await f.mom.act('redoChore', { id })).status, 200); at(f, '2026-12-24T08:00:00'); assert.equal((await S()).chores.filter((x) => x.status === 'todo').length, 1); await f.app.close();
+});
+
+// Found in review before release.
+test('undoing a move never puts borrowed money into savings', async () => {
+  const f = await family(), undo = (note) => f.mom.state().then((s) => f.mom.act('undo', { grp: s.log.find((g) => g.note === note).grp })), k = (await f.mom.state()).kids[0];
+  await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: k.rate, split: k.split, debt: 5000, debtRate: 5 });
+  await f.mom.act('add', { child: f.m, amount: 1000, jar: 'save', note: 'Gift' }); await f.mom.act('move', { child: f.m, amount: 1000, from: 'save', to: 'spend' }); await f.mom.act('spend', { child: f.m, amount: 1000, jar: 'spend', note: 'Game' });
+  assert.equal((await undo('Moved from Save to Spend')).status, 409); assert.deepEqual(await f.bal(0), { spend: 0, save: 0, give: 0 });
+  assert.equal((await undo('Game')).status, 200); assert.equal((await undo('Moved from Save to Spend')).status, 200); assert.deepEqual(await f.bal(0), { spend: 0, save: 1000, give: 0 });
+  await f.app.close();
+});
+
+test('an import keeps to the same limits as everything else', async () => {
+  const f = await family(), k = (await f.mom.state()).kids[0], S = () => f.mom.state(), imp = (jar, rows, dry, end = null) => f.mom.call('/api/import', { file: 'x.csv', accounts: [{ child: f.m, jar, label: jar, from: '2026-01-01', end }], rows: rows.map(([d, c, n]) => [0, d, c, n]), dry });
+  const set = async (debt) => assert.equal((await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: 0, split: k.split, debt, debtRate: 5 })).status, 200);
+  const save = [['2026-01-01', 1000, 'Start']], more = [...save, ['2026-02-01', -500, 'Shoes']];
+  assert.equal((await imp('save', save, false)).status, 200); await f.mom.act('spend', { child: f.m, amount: 700, jar: 'save', note: 'Game' });
+  let v = await imp('save', more, true); assert.deepEqual([v.status, v.jars[0].after, v.jars[0].low], [200, -200, true]);
+  const was = JSON.stringify((await S()).log); v = await imp('save', more, false); assert.equal(v.status, 409); assert.equal(v.error, `This would leave ${k.name}'s Save jar at -$2.00. It can't go below zero.`); assert.equal(JSON.stringify((await S()).log), was);
+  await f.mom.act('add', { child: f.m, amount: 200, jar: 'save' }); assert.equal((await imp('save', more, false)).status, 200); assert.equal((await f.bal(0)).save, 0);
+  // Spend, off, over the limit, and exactly at it.
+  const owed = [['2026-01-01', -800, 'Bike']]; assert.equal((await imp('spend', owed, false)).status, 409); await set(500); assert.equal((await imp('spend', owed, false)).status, 409); await set(800); assert.equal((await imp('spend', owed, false)).status, 200); assert.equal((await f.bal(0)).spend, -800);
+  // Already past it: an import that helps is fine, one that makes it worse isn't.
+  await set(100); assert.equal((await imp('spend', [...owed, ['2026-01-02', 300, 'Gift']], false)).status, 200); assert.equal((await f.bal(0)).spend, -500); assert.equal((await imp('spend', [...owed, ['2026-01-02', 300, 'Gift'], ['2026-01-03', -1, 'Gum']], false)).status, 409);
+  await f.app.close();
+});
+
+test('interest is right to the cent for fractional rates, for savings and for debt', async () => {
+  const f = await family(), b = f.app.bank, p = { id: 1, role: 'parent' }; let day = 0;
+  for (const [c, rate, want] of [[1500, 2.3, 35], [1000, 1.15, 12], [100, 1.5, 2], [3333, 0.27, 9], [50, 1, 1], [49, 1, 0], [12345, 1.2, 148], [100000, 0.105, 105]]) {
+    const k = b.state(p).kids[0]; b.act(p, 'editChild', { child: f.m, seen: k.seen, name: k.name, allowance: 0, weekday: 6, monthly: false, rate, split: k.split, debt: 1e6, debtRate: rate });
+    for (const jar of ['spend', 'save']) { const now = b.balance(f.m, jar), to = jar === 'spend' ? -c : c; if (to !== now) b.post(f.m, { [jar]: to - now }, 'x', 'add'); }
+    at(f, new Date(2027, day++, 1, 0, 1)); assert.deepEqual([b.balance(f.m, 'spend'), b.balance(f.m, 'save')], [-c - want, c + want], c + ' at ' + rate);
+  }
+  await f.app.close();
+});
+
+test('a mistake can be undone even when the child owes money', async () => {
+  const f = await family(), S = () => f.mom.state(), b = f.app.bank, k = (await S()).kids, set = async (i, debt) => assert.equal((await f.mom.act('editChild', { child: k[i].id, name: k[i].name, allowance: 0, weekday: 6, monthly: false, rate: 0, split: { spend: 100, save: 0, give: 0 }, debt, debtRate: 5 })).status, 200);
+  await set(0, 2000); await set(1, 2000); await f.mom.act('add', { child: f.l, amount: 5000, jar: 'spend' }); await f.mom.act('add', { child: f.m, amount: 3000, jar: 'save' }); await f.mom.act('spend', { child: f.m, amount: 1500, jar: 'spend', note: 'Bike' });
+  const last = async () => (await S()).log.find((g) => !g.reverses && !g.undone).grp, undo = async (grp) => (await f.mom.act('undo', { grp })).status, spend = () => b.balance(f.m, 'spend');
+  const mistakes = [['add', { child: f.m, amount: 1000, jar: 'spend' }], ['add', { child: f.m, amount: 10000, jar: 'spend' }], ['transfer', { child: f.l, to: f.m, amount: 1000, jar: 'spend' }], ['move', { child: f.m, amount: 700, from: 'save', to: 'spend' }]];
+  for (const debt of [2000, 500, 0]) { await set(0, debt); for (const [action, args] of mistakes) { assert.equal((await f.mom.act(action, args)).status, 200); assert.equal(await undo(await last()), 200, action + ' at ' + debt); assert.equal(spend(), -1500); } }
+  await f.mom.act('addChore', { title: 'Dishes', pay: 400, every: 'week', kids: [f.m] }); await f.maya.act('finishChore', { id: 1 }); await f.mom.act('approveChore', { id: 1 }); assert.equal(await undo(await last()), 200); assert.equal(spend(), -1500);
+  // Once some of it is used, only down to the limit, or to where it was.
+  await set(0, 2000); await f.mom.act('add', { child: f.m, amount: 10000, jar: 'spend' }); let g = await last(); await f.mom.act('spend', { child: f.m, amount: 400, jar: 'spend', note: 'Gum' }); assert.equal(await undo(g), 200); assert.equal(spend(), -1900);
+  await f.mom.act('add', { child: f.m, amount: 10000, jar: 'spend' }); g = await last(); await f.mom.act('spend', { child: f.m, amount: 101, jar: 'spend', note: 'Gum' }); const no = await f.mom.act('undo', { grp: g }); assert.deepEqual([no.status, no.error], [409, 'Some of that money has already been used. Undoing this would take the Spend jar to -$20.01. Undo the later spending first.']);
+  assert.equal(await undo((await S()).log.find((x) => x.note === 'Gum' && !x.undone).grp), 200); assert.equal(await undo(g), 200);
+  // A move can go back, but not with borrowed money.
+  await f.mom.act('move', { child: f.m, amount: 2500, from: 'save', to: 'spend' }); g = await last(); await f.mom.act('spend', { child: f.m, amount: 1, jar: 'spend', note: 'Gum' }); assert.equal(await undo(g), 409);
+  await f.app.close();
+});
+
+test('imported moves between jars never borrow, and are never half undone', async () => {
+  const f = await family(), S = () => f.mom.state(), k = (await S()).kids[0], total = async () => Object.values(await f.bal(0)).reduce((x, y) => x + y, 0), go = (rows, dry = false) => f.mom.call('/api/import', { file: 'x.csv', accounts: ['spend', 'save'].map((jar) => ({ child: f.m, jar, label: jar })), rows, dry });
+  await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: k.rate, split: k.split, debt: 1000, debtRate: 5 });
+  const gift = [0, '2026-01-01', 1000, 'Gift', false], move = [[0, '2026-02-01', -1000, 'Transfer to Save', true], [1, '2026-02-01', 1000, 'Transfer from Spend', true]];
+  assert.equal((await go([gift])).status, 200); await f.mom.act('spend', { child: f.m, amount: 700, jar: 'spend', note: 'Game' });
+  const v = await go([gift, ...move], true); assert.deepEqual(v.jars.map((j) => [j.key, j.after, j.floor, j.low]), [['spend', -700, 0, true], ['save', 1000, 0, false]]); assert.equal((await go([gift, ...move])).status, 409); assert.deepEqual(await f.bal(0), { spend: 300, save: 0, give: 0 });
+  // Buying something is borrowing, and that is allowed up to the limit.
+  assert.equal((await go([gift, [0, '2026-02-02', -900, 'Shoes', false]])).status, 200); assert.equal((await f.bal(0)).spend, -600);
+  await f.mom.act('add', { child: f.m, amount: 1600, jar: 'spend' }); assert.equal((await go([gift, [0, '2026-02-02', -900, 'Shoes', false], ...move])).status, 200); assert.deepEqual(await f.bal(0), { spend: 0, save: 1000, give: 0 });
+  const was = await total(); for (const g of (await S()).log.filter((x) => x.kind === 'import move')) assert.equal((await f.mom.act('undo', { grp: g.grp })).status, 409); assert.equal(await total(), was);
+  await f.app.close();
+});
+
+test('undoing imported entries: the order of the file makes no difference, and the whole import always goes back', async () => {
+  const rows = [['2026-12-19', 1000, 'Gift'], ['2026-12-20', -700, 'Shoes']];
+  for (const jar of ['spend', 'save']) for (const list of [rows, [...rows].reverse()]) for (const debt of [0, 600, 700]) {
+    const f = await family(), S = () => f.mom.state(), k = (await S()).kids[0]; await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: 0, split: k.split, debt, debtRate: 0 });
+    assert.equal((await f.mom.call('/api/import', { file: 'x', accounts: [{ child: f.m, jar, label: 'a' }], rows: list.map(([d, c, n]) => [0, d, c, n]), dry: false })).status, 200);
+    const ok = jar === 'spend' && debt === 700; assert.equal((await f.mom.act('undo', { grp: (await S()).log.find((g) => g.note === 'Gift').grp })).status, ok ? 200 : 409, [jar, debt].join()); assert.equal((await f.bal(0))[jar], ok ? -700 : 300);
+    await f.app.close();
+  }
+  // For a child who already owes money: a move, a gift, and with the limit lowered or off since.
+  for (const debt of [1000, 100, 0]) for (const what of [[[0, '2026-12-19', -500, 'To Spend', true], [1, '2026-12-19', 500, 'From Save', true]], [[1, '2026-12-19', 300, 'Gift', false]]]) {
+    const f = await family(), S = () => f.mom.state(), k = (await S()).kids[0], set = (d) => f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: 0, split: k.split, debt: d, debtRate: 0 });
+    await set(1000); await f.mom.act('add', { child: f.m, amount: 500, jar: 'save' }); await f.mom.act('spend', { child: f.m, amount: 800, jar: 'spend', note: 'Bike' }); await set(debt); const was = await f.bal(0);
+    assert.equal((await f.mom.call('/api/import', { file: 'x', accounts: [{ child: f.m, jar: 'save', label: 'a' }, { child: f.m, jar: 'spend', label: 'b' }], rows: what, dry: false })).status, 200); assert.notDeepEqual(await f.bal(0), was);
+    assert.equal((await f.mom.act('undoImport', { id: (await S()).imports[0].id })).status, 200, String(debt)); assert.deepEqual(await f.bal(0), was); await f.app.close();
+  }
+});
