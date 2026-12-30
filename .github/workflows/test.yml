@@ -73,6 +73,18 @@ jobs:
           bash /tmp/restore.sh | grep -q Restored
           docker compose up -d --wait --wait-timeout 90
           api login '{"username":"sam","password":"before the backup"}'
+      - name: A backup downloaded in the app can be restored
+        run: |
+          post() { curl -fsS -b /tmp/c -c /tmp/c -H 'content-type: application/json' -d "$2" "http://127.0.0.1:8420/api/$1"; }
+          post login '{"username":"sam","password":"before the backup"}'
+          mkdir -p my-backups
+          post backup '{"password":"before the backup"}' > my-backups/downloaded.db
+          docker compose exec -T dimbledime node src/reset-password.js sam > /dev/null
+          if post login '{"username":"sam","password":"before the backup"}'; then echo "the reset did nothing"; exit 1; fi
+          docker compose stop
+          sed "s#/backup/[^ ]*#/backup/downloaded.db#" /tmp/restore.sh | bash | grep -q Restored
+          docker compose up -d --wait --wait-timeout 90
+          post login '{"username":"sam","password":"before the backup"}'
       - name: Show logs on failure
         if: failure()
         run: docker compose logs

@@ -36,7 +36,7 @@ Run these in the folder that holds `compose.yml`.
 | Read the log | `docker compose logs --tail 50 dimbledime` |
 | Stop, keeping all data | `docker compose stop` |
 | New password for someone | `docker compose exec dimbledime node src/reset-password.js USERNAME` |
-| Copy backups to this folder | `docker compose cp dimbledime:/data/snapshots/. ./my-backups` |
+| Copy the daily backups to this folder | `docker compose cp dimbledime:/data/snapshots/. ./my-backups` |
 
 `docker compose restart` does not apply changes made in `.env`.
 
@@ -75,12 +75,14 @@ Don't ask for the setup code, passwords, PINs, tunnel tokens, one-time codes, ba
 - Requests: ask to spend, pay me back, and money I earned. A parent can approve all, approve part or decline, with a message.
 - Children can ask each other or a parent for money, and split a cost. Asking never moves money by itself.
 - **Settings > Import a file** reads CSV history from FamZoo or a spreadsheet. The parent matches each account to a child and jar, previews the result, then confirms. Repeats are skipped, and a whole import can be undone. Excel, HTML and PDF files must be saved as CSV first.
+- **Settings > Your records** has two downloads. **Spreadsheet** is a CSV of every entry (children get only their own). **Full backup** is for parents, asks for their password, and is the file to restore from.
+- Parents see a warning on Home when the daily copy is more than a day overdue. A full disk is the usual cause. Check `docker compose logs dimbledime` for "Snapshot failed".
 - Chores can repeat every day, on certain days, weekly, monthly, whenever needed, or happen once. They can be limited to some months, and can rotate between children every week on a chosen day (Monday by default) or on the 1st for monthly chores. Weekly chores restart on that same day.
 - A missed chore can cost money, paid to a brother, sister or parent. A parent always decides; nothing is charged automatically.
 - An upgrade changes the database the first time a new version starts. A copy named `before-upgrade-…` is kept in `/data/snapshots`.
 
 ## Not in the app yet
 
-Notifications, loans, export, other currencies or languages, and allowances every two weeks or by age. Don't describe these as if they exist.
+Notifications, loans, other currencies or languages, and allowances every two weeks or by age. Don't describe these as if they exist.
 
 If something isn't covered here, read the files in this folder before guessing. Say when you're unsure.

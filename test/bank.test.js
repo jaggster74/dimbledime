@@ -1,7 +1,7 @@
 process.env.TZ = 'America/Denver';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1500,4 +1500,87 @@ test('undoing imported entries: the order of the file makes no difference, and t
     assert.equal((await f.mom.call('/api/import', { file: 'x', accounts: [{ child: f.m, jar: 'save', label: 'a' }, { child: f.m, jar: 'spend', label: 'b' }], rows: what, dry: false })).status, 200); assert.notDeepEqual(await f.bal(0), was);
     assert.equal((await f.mom.act('undoImport', { id: (await S()).imports[0].id })).status, 200, String(debt)); assert.deepEqual(await f.bal(0), was); await f.app.close();
   }
+});
+
+// Downloads aren't JSON, so these sign in and fetch directly.
+async function files(f, username, password) {
+  const r = await fetch(f.base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password }) });
+  const cookie = r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  return (path, data) => fetch(f.base + path, { method: data ? 'POST' : 'GET', headers: { cookie, ...(data && { 'content-type': 'application/json' }) }, body: data && JSON.stringify(data) });
+}
+
+test('the spreadsheet has every entry for a parent, only their own for a child, and nothing that runs as a formula', async () => {
+  const f = await family();
+  await f.mom.act('add', { child: f.m, amount: 5000, jar: 'spend', note: '=HYPERLINK("http://x")' });
+  await f.mom.act('spend', { child: f.m, amount: 5, jar: 'spend', note: 'Gum, "sour"' });
+  await f.mom.act('move', { child: f.m, amount: 1000, from: 'spend', to: 'save' });
+  await f.mom.act('add', { child: f.l, amount: 700, jar: 'spend', note: 'Leo only' });
+  const undo = (await f.mom.state()).log.find((x) => x.note === 'Leo only').grp; await f.mom.act('undo', { grp: undo });
+  const mom = await files(f, 'pat', 'long enough pw'), r = await mom('/api/history'), text = await r.text(), rows = parseCsv(text);
+  assert.equal(r.status, 200); assert.match(r.headers.get('content-disposition'), /attachment; filename="dimbledime-history-2026-12-22\.csv"/); assert.equal(r.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(rows[0], ['Date', 'Child', 'Jar', 'Description', 'Amount', 'Balance', 'Type', 'Entered by']);
+  assert.equal(rows.length - 1, f.app.db.prepare('SELECT COUNT(*) n FROM ledger').get().n);
+  assert.deepEqual(rows[1], ['2026-12-22', 'Maya', 'Spend', `'=HYPERLINK("http://x")`, '50.00', '50.00', 'Money in', 'Pat']);
+  assert.deepEqual(rows[2].slice(3, 7), ['Gum, "sour"', '-0.05', '49.95', 'Spending']);
+  assert.deepEqual(rows.at(-1).slice(3, 7), ['Undo: Leo only', '-7.00', '0.00', 'Undo']);
+  // A child sees only their own, and nobody signed out sees anything.
+  const own = parseCsv(await (await (await files(f, 'leo', '993071'))('/api/history')).text());
+  assert.ok(own.length === 3 && own.slice(1).every((x) => x[1] === 'Leo'));
+  assert.equal((await fetch(f.base + '/api/history')).status, 401);
+  // An archived child's history is still the family's.
+  await f.mom.act('archiveChild', { child: f.m }); assert.equal(parseCsv(await (await mom('/api/history')).text()).length, rows.length);
+  await f.app.close();
+});
+
+test('another copy of the app can read the spreadsheet, with the same balances', async () => {
+  const f = await family();
+  await f.mom.act('add', { child: f.m, amount: 5000, jar: 'split', note: 'Gift' }); await f.mom.act('add', { child: f.l, amount: 321, jar: 'give' });
+  f.c.now = new Date('2027-02-03T09:00:00'); f.app.tick(); await f.mom.act('spend', { child: f.m, amount: 777, jar: 'spend', note: 'Book' });
+  const t = readTable(parseCsv(await (await (await files(f, 'pat', 'long enough pw'))('/api/history')).text())), { accounts, bad } = readEntries(t);
+  assert.equal(bad.length, 0);
+  for (const k of (await f.mom.state()).kids) for (const j of k.jars) { const a = accounts.find((x) => x.label === `${k.name} / ${j.name}`); assert.equal(a?.end ?? 0, k.bal[j.key]); assert.equal(a?.sum ?? 0, k.bal[j.key]); }
+  await f.app.close();
+});
+
+test('a downloaded backup needs a parent and their password, holds everything but sign-ins, and can be restored', async () => {
+  const f = await family();
+  await f.mom.act('add', { child: f.m, amount: 1234, jar: 'save' }); await f.mom.act('addChore', { title: 'Dishes', every: 'week', pay: 100, kids: [f.m, f.l] });
+  assert.equal((await f.mom.state()).copies.saved, null); assert.equal((await f.maya.state()).copies, undefined);
+  assert.equal((await f.maya.call('/api/backup', { password: '482913' })).status, 403);
+  assert.equal((await f.mom.call('/api/backup', { password: 'wrong' })).status, 403); assert.equal((await f.mom.call('/api/backup', {})).status, 403);
+  assert.equal((await f.mom.state()).copies.saved, null);
+  const mom = await files(f, 'pat', 'long enough pw'), r = await mom('/api/backup', { password: 'long enough pw' }), file = Buffer.from(await r.arrayBuffer());
+  assert.equal(r.status, 200); assert.match(r.headers.get('content-disposition'), /filename="dimbledime-2026-12-22\.db"/);
+  assert.equal((await f.mom.state()).copies.saved, '2026-12-22');
+  assert.deepEqual(readdirSync(tmpdir()).filter((x) => x.startsWith('dimbledime-backup-')), []); // nothing left behind
+  const live = await f.mom.state(), hashes = f.app.db.prepare('SELECT token_hash h FROM sessions UNION ALL SELECT token_hash FROM devices').all();
+  assert.ok(hashes.length > 3); for (const { h } of hashes) assert.ok(!file.includes(h)); // not even in the file's unused space
+  assert.ok((await f.mom.state()).me); // the live app is untouched, so nobody was signed out
+  await f.app.close();
+  const dir = mkdtempSync(join(tmpdir(), 'jar-')); writeFileSync(join(dir, 'dimbledime.db'), file);
+  const t = await boot(dir), again = t.person(); assert.equal((await again.call('/api/login', { username: 'pat', password: 'long enough pw' })).status, 200);
+  const back = await again.state(); assert.deepEqual(back.kids, live.kids); assert.deepEqual(back.plans, live.plans); assert.deepEqual(back.log, live.log);
+  await t.app.close();
+});
+
+test('wrong passwords for a backup and for a password change share one limit', async () => {
+  const f = await family();
+  for (let i = 0; i < 3; i++) assert.equal((await f.mom.call('/api/backup', { password: 'wrong' })).status, 403);
+  for (let i = 0; i < 2; i++) assert.equal((await f.mom.call('/api/password', { current: 'wrong', password: 'another long pw' })).status, 403);
+  assert.equal((await f.mom.call('/api/backup', { password: 'long enough pw' })).status, 429);
+  await f.app.close();
+});
+
+test('parents are told when the daily copy stops, and it clears by itself', async () => {
+  const f = await family(), late = async () => (await f.mom.state()).copies;
+  assert.deepEqual(await late(), { last: '2026-12-22', late: false, saved: null });
+  const dir = join(f.dir, 'snapshots'); mkdirSync(join(dir, 'partial.tmp')); // stands in for a disk that can't be written
+  f.c.now = new Date('2026-12-23T12:00:00'); f.app.tick(); assert.equal((await late()).late, false); // still a day old
+  f.c.now = new Date('2026-12-24T12:00:00'); f.app.tick(); assert.deepEqual(await late(), { last: '2026-12-22', late: true, saved: null });
+  // With the disk full, a backup can still be downloaded.
+  f.app.db.exec("PRAGMA max_page_count = 1; CREATE TRIGGER full BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'disk is full'); END");
+  const r = await (await files(f, 'pat', 'long enough pw'))('/api/backup', { password: 'long enough pw' }); assert.equal(r.status, 200); assert.ok((await r.arrayBuffer()).byteLength > 1000);
+  f.app.db.exec('DROP TRIGGER full; PRAGMA max_page_count = 1073741823');
+  rmdirSync(join(dir, 'partial.tmp')); f.app.tick(); assert.deepEqual(await late(), { last: '2026-12-24', late: false, saved: null });
+  await f.app.close();
 });

@@ -61,9 +61,9 @@ Each person signs in to Access first, then to the app. When the Access sign-in e
 
 ## Backups
 
-Everything is in one SQLite file, `/data/dimbledime.db`. The app also writes a consistent copy to `/data/snapshots` once a day and keeps seven. Those are on the same disk, so copy them somewhere else too.
+Everything is in one SQLite file, `/data/dimbledime.db`. The app also writes a consistent copy to `/data/snapshots` once a day and keeps seven. Those are on the same disk, so keep one somewhere else too: a parent can choose **Settings > Full backup > Download**. That file leaves out signed-in devices, so everyone signs in again after a restore. **Settings > Spreadsheet** downloads the history as CSV.
 
-To restore, stop the app, move `dimbledime.db`, `dimbledime.db-wal` and `dimbledime.db-shm` out of the data folder, copy a snapshot in as `dimbledime.db`, make sure user 1000 owns it, and start the app.
+To restore, stop the app, move `dimbledime.db`, `dimbledime.db-wal` and `dimbledime.db-shm` out of the data folder, copy a snapshot or a downloaded backup in as `dimbledime.db`, make sure user 1000 owns it, and start the app.
 
 ## Forgotten password
 
@@ -96,7 +96,7 @@ The app has no analytics and contacts no outside services. It stores first names
 
 ## Not included yet
 
-Push notifications, family loans, shared bills and exporting. See [ideas for later](docs/project.md#ideas-for-later).
+Push notifications, family loans and shared bills. See [ideas for later](docs/project.md#ideas-for-later).
 
 ## Development
 

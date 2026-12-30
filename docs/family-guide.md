@@ -169,6 +169,7 @@ Each child sees only their own jars. They can:
 - Mark a chore done, then get paid once you approve it
 - See which chores are theirs next
 - Tap a jar to see what went in and out
+- Download a spreadsheet of their own history, in **Settings**
 
 They can't add money without your OK, approve their own requests or see a brother's or sister's jars.
 
@@ -182,7 +183,7 @@ They can't add money without your OK, approve their own requests or see a brothe
 
 - Record spending the same day, before everyone forgets.
 - Pick one day a week to look at the jars together.
-- Set up a backup before you rely on it. See **[Look after it](care.md)**.
+- Download a full backup about once a month, in **Settings**, and keep it on another device. See **[Look after it](care.md)**.
 
 ## Not included yet
 
