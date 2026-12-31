@@ -1,5 +1,5 @@
 // Database schema and migrations. Uses the SQLite built into Node, so there are no packages to install.
-import { existsSync, rmSync } from 'node:fs';
+import { renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -290,6 +290,18 @@ export function cleanCopy(db, file) {
   } catch (e) { clear(); throw e; }
 }
 
+// Copies made by earlier versions still held sign-ins. This cleans one in place, or leaves it as it was if that fails.
+export function cleanOldCopy(file) {
+  const old = new DatabaseSync(file, { readOnly: true });
+  try {
+    const has = (t) => old.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) && old.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get();
+    if (!['sessions', 'devices'].some(has)) return false;
+    cleanCopy(old, `${file}.tmp`);
+  } finally { old.close(); }
+  renameSync(`${file}.tmp`, file);
+  return true;
+}
+
 // "target" is only for tests that need a database from an older version.
 export function openDb(path, target = MIGRATIONS.length) {
   const db = new DatabaseSync(path);
@@ -298,7 +310,7 @@ export function openDb(path, target = MIGRATIONS.length) {
   if (have > MIGRATIONS.length) throw new Error(`This database is from a newer version of the app (schema ${have}). Upgrade the app or restore an older backup.`);
   if (have && have < target) {
     // Keep a copy from before the upgrade, so going back to the older version is possible.
-    const beside = join(dirname(path), 'snapshots'), copy = join(existsSync(beside) ? beside : dirname(path), `before-upgrade-${have}-to-${target}.db`);
+    const beside = join(dirname(path), 'snapshots'), copy = join(statSync(beside, { throwIfNoEntry: false })?.isDirectory() ? beside : dirname(path), `before-upgrade-${have}-to-${target}.db`);
     cleanCopy(db, copy);
   }
   // All steps or none, so a failure leaves the older version's database as it was.

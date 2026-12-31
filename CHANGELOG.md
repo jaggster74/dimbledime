@@ -12,6 +12,11 @@ The version you have is at the bottom of **Settings** in the app. In versions be
 - **Download a full backup** in **Settings**, with no commands to type. It asks for your password, because the file holds the whole family's records.
 - Parents see a warning on **Home** when the app's own daily copy is more than a day overdue.
 
+**Changed**
+
+- Daily copies no longer hold sign-ins, and ones already made are cleaned when this version starts. After a restore, everyone signs in again.
+- The app starts even if it can't make its folder for daily copies.
+
 ## 0.8.1 (2026-12-29)
 
 The first public version.

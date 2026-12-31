@@ -1513,7 +1513,7 @@ test('the spreadsheet has every entry for a parent, only their own for a child, 
   const f = await family();
   await f.mom.act('add', { child: f.m, amount: 5000, jar: 'spend', note: '=HYPERLINK("http://x")' });
   await f.mom.act('spend', { child: f.m, amount: 5, jar: 'spend', note: 'Gum, "sour"' });
-  await f.mom.act('add', { child: f.l, amount: 1, jar: 'give', note: 'a;=1+1' });
+  await f.mom.act('add', { child: f.l, amount: 1, jar: 'give', note: 'a;=1+1;"=2' });
   await f.mom.act('move', { child: f.m, amount: 1000, from: 'spend', to: 'save' });
   await f.mom.act('add', { child: f.l, amount: 700, jar: 'spend', note: 'Leo only' });
   const undo = (await f.mom.state()).log.find((x) => x.note === 'Leo only').grp; await f.mom.act('undo', { grp: undo });
@@ -1523,7 +1523,7 @@ test('the spreadsheet has every entry for a parent, only their own for a child, 
   assert.equal(rows.length - 1, f.app.db.prepare('SELECT COUNT(*) n FROM ledger').get().n);
   assert.deepEqual(rows[1], ['2026-12-22', 'Maya', 'Spend', `'=HYPERLINK("http://x")`, '50.00', '50.00', 'Money in', 'Pat']);
   assert.deepEqual(rows[2].slice(3, 7), ['Gum, "sour"', '-0.05', '49.95', 'Spending']);
-  assert.ok(rows.some((r) => r[3] === "a;'=1+1"));
+  assert.ok(rows.some((r) => r[3] === `a;'=1+1;'"=2`));
   assert.deepEqual(rows.at(-1).slice(3, 7), ['Undo: Leo only', '-7.00', '0.00', 'Undo']);
   // A child sees only their own, and nobody signed out sees anything.
   const own = parseCsv(await (await (await files(f, 'leo', '993071'))('/api/history')).text());
@@ -1542,6 +1542,29 @@ test('another copy of the app can read the spreadsheet, with the same balances',
   assert.equal(bad.length, 0);
   for (const k of (await f.mom.state()).kids) for (const j of k.jars) { const a = accounts.find((x) => x.label === `${k.name} / ${j.name}`); assert.equal(a?.end ?? 0, k.bal[j.key]); assert.equal(a?.sum ?? 0, k.bal[j.key]); }
   await f.app.close();
+});
+
+test('children with the same name, and jars with a name used before, stay apart in the spreadsheet', async () => {
+  const f = await family(), add = (child, amount, jar) => f.mom.act('add', { child, amount, jar }); await f.mom.act('addChild', kid({ username: 'maya2', password: '552817' })); const other = (await f.mom.state()).kids[2].id;
+  await add(f.m, 500, 'spend'); await add(other, 700, 'spend'); await f.mom.act('archiveChild', { child: other });
+  const jarred = async (name, c) => { await f.mom.act('addJar', { child: f.l, name, kind: 'save', color: 'teal' }); const j = (await f.mom.state()).kids[1].jars.at(-1).key; await add(f.l, c, j); return j; };
+  const old = await jarred('Skates', 300); await f.mom.act('move', { child: f.l, amount: 300, from: old, to: 'spend' }); await f.mom.act('closeJar', { child: f.l, jar: old }); await jarred('skates', 400); await jarred('=x', 100); await jarred("'=x", 200);
+  const { accounts } = readEntries(readTable(parseCsv(await (await (await files(f, 'pat', 'long enough pw'))('/api/history')).text())));
+  assert.deepEqual(accounts.map((a) => [a.label, a.end, a.sum]).sort(), [['Leo / Skates', 0, 0], ['Leo / Spend', 300, 300], ['Leo / skates (2)', 400, 400], ["Leo / '=x", 100, 100], ["Leo / ''=x", 200, 200], ['Maya (maya2) / Spend', 700, 700], ['Maya / Spend', 500, 500]].sort());
+  await f.app.close();
+});
+
+test('the app starts, and even upgrades, with something in the way of the daily copies', async () => {
+  const f = await family(); await f.app.close(); rmSync(join(f.dir, 'snapshots'), { recursive: true }); writeFileSync(join(f.dir, 'snapshots'), 'in the way');
+  const t = await boot(f.dir), p = t.person(); assert.equal((await p.call('/api/login', { username: 'pat', password: 'long enough pw' })).status, 200); assert.equal((await p.state()).copies.late, true); await t.app.close();
+  const dir = mkdtempSync(join(tmpdir(), 'jar-')); openDb(join(dir, 'dimbledime.db'), 2).close(); writeFileSync(join(dir, 'snapshots'), 'in the way'); const u = await boot(dir); assert.ok(readdirSync(dir).some((x) => x.startsWith('before-upgrade-2'))); await u.app.close();
+});
+
+test('daily copies from earlier versions lose their sign-ins when the app starts', async () => {
+  const f = await family(), dir = join(f.dir, 'snapshots'), file = join(dir, 'dimbledime-2026-12-20.db'); await f.mom.act('add', { child: f.m, amount: 100, jar: 'spend' });
+  f.app.db.prepare('VACUUM INTO ?').run(file); const hash = f.app.db.prepare('SELECT token_hash h FROM sessions').get().h; assert.ok(readFileSync(file).includes(hash)); writeFileSync(join(dir, 'dimbledime-2026-12-19.db'), 'damaged'); await f.app.close();
+  const t = await boot(f.dir); assert.ok(!readFileSync(file).includes(hash)); const copy = openDb(file); assert.equal(copy.prepare('SELECT SUM(amount) s FROM ledger').get().s, 100); assert.equal(copy.prepare('SELECT COUNT(*) n FROM sessions').get().n, 0); copy.close();
+  assert.equal(readFileSync(join(dir, 'dimbledime-2026-12-19.db'), 'utf8'), 'damaged'); assert.ok(!readdirSync(dir).some((x) => x.endsWith('.tmp'))); assert.ok(t.app.db.prepare('SELECT COUNT(*) n FROM sessions').get().n > 0); await t.app.close(); // the live sign-ins stay
 });
 
 test('a downloaded backup needs a parent and their password, holds everything but sign-ins, and can be restored', async () => {

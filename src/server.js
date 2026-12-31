@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, mkdirSync, renameSync, rmSync, existsSync } 
 import { join, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { openDb, cleanCopy, tx } from './db.js';
+import { openDb, cleanCopy, cleanOldCopy, tx } from './db.js';
 import { Bank, Problem, SETS_PASSWORD, plus } from './bank.js';
 import { historyCsv, backupCopy } from './export.js';
 import { hashPassword, checkPassword, newSession, newToken, endSession, endAllSessions, sessionUser, clearGuard, addressOf, Guard, Gate, Rate } from './auth.js';
@@ -42,7 +42,8 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   const site = publicUrl ? new URL(publicUrl) : null;
   if (addressHeader.toLowerCase() === 'cf-connecting-ip' && site?.protocol !== 'https:') throw new Error('With CLIENT_IP_HEADER=CF-Connecting-IP, set PUBLIC_URL to your https:// address.');
   if (ownCode && ownCode.length < 10) throw new Error('SETUP_CODE needs at least 10 characters.');
-  mkdirSync(join(dataDir, 'snapshots'), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  try { mkdirSync(join(dataDir, 'snapshots'), { recursive: true }); } catch (e) { log("Couldn't make the folder for daily copies:", e.message); } // parents are warned in the app
   const db = openDb(join(dataDir, 'dimbledime.db'));
   const bank = new Bank(db, clock), guard = new Guard(db, () => bank.clock().getTime()), gate = new Gate(), strangersGate = new Gate(1, 10), setupRate = new Rate(10, 15 * 60_000), pwRates = new Map(), files = stamp(loadFiles()), streams = new Set();
   const empty = () => !db.prepare('SELECT 1 FROM users LIMIT 1').get();
@@ -63,6 +64,10 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
     cleanCopy(db, tmp);
     renameSync(tmp, join(dir, name));
     for (const old of readdirSync(dir).filter((f) => /^dimbledime-.*\.db$/.test(f)).sort().slice(0, -7)) rmSync(join(dir, old));
+  }
+  function cleanOldCopies() {
+    let found = []; const dir = join(dataDir, 'snapshots'); try { found = readdirSync(dir); } catch { return; }
+    for (const f of found.filter((x) => /^(dimbledime|before-upgrade)-.*\.db$/.test(x))) try { if (cleanOldCopy(join(dir, f))) log(`Took old sign-ins out of ${f}.`); } catch (e) { log(`Couldn't clean ${f}:`, e.message); }
   }
   // For parents: the newest daily copy, whether it's overdue, and when a parent last downloaded a backup.
   function copies() {
@@ -236,7 +241,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   });
   server.requestTimeout = 15_000; // for a whole request to arrive, checked every 5 seconds; live updates aren't affected
   server.headersTimeout = 10_000;
-  tick();
+  cleanOldCopies(); tick();
   const timers = [setInterval(tick, 60_000), setInterval(() => { dropStreams(); tell(': ping\n\n'); }, 25_000)];
   const close = () => new Promise((done) => { timers.forEach(clearInterval); for (const s of streams) s.res.end(); server.close(() => { db.close(); done(); }); server.closeAllConnections(); });
   return { server, bank, db, tick, close, setupCode };
