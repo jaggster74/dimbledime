@@ -1,7 +1,7 @@
 process.env.TZ = 'America/Denver';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, renameSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1551,7 +1551,8 @@ test('a downloaded backup needs a parent and their password, holds everything bu
   assert.equal((await f.mom.state()).copies.saved, null);
   const mom = await files(f, 'pat', 'long enough pw'), r = await mom('/api/backup', { password: 'long enough pw' }), file = Buffer.from(await r.arrayBuffer());
   assert.equal(r.status, 200); assert.match(r.headers.get('content-disposition'), /filename="dimbledime-2026-12-22\.db"/);
-  assert.equal((await f.mom.state()).copies.saved, '2026-12-22');
+  assert.equal((await f.mom.state()).copies.saved, null); // sent, but the page hasn't said it arrived
+  assert.equal((await f.maya.call('/api/backup/received', {})).status, 403); await f.mom.call('/api/backup/received', {}); assert.equal((await f.mom.state()).copies.saved, '2026-12-22');
   assert.deepEqual(readdirSync(tmpdir()).filter((x) => x.startsWith('dimbledime-backup-')), []); // nothing left behind
   const live = await f.mom.state(), hashes = f.app.db.prepare('SELECT token_hash h FROM sessions UNION ALL SELECT token_hash FROM devices').all();
   assert.ok(hashes.length > 3); for (const { h } of hashes) assert.ok(!file.includes(h)); // not even in the file's unused space
@@ -1561,6 +1562,21 @@ test('a downloaded backup needs a parent and their password, holds everything bu
   const t = await boot(dir), again = t.person(); assert.equal((await again.call('/api/login', { username: 'pat', password: 'long enough pw' })).status, 200);
   const back = await again.state(); assert.deepEqual(back.kids, live.kids); assert.deepEqual(back.plans, live.plans); assert.deepEqual(back.log, live.log);
   await t.app.close();
+});
+
+test('daily copies hold no sign-ins either, so restoring one never brings an old one back', async () => {
+  const f = await family(), old = f.app.db.prepare('SELECT token_hash h FROM sessions UNION ALL SELECT token_hash FROM devices').all(); assert.ok(old.length > 3);
+  f.c.now = new Date('2026-12-23T00:01:00'); f.app.tick(); const file = readFileSync(join(f.dir, 'snapshots', 'dimbledime-2026-12-23.db')); for (const { h } of old) assert.ok(!file.includes(h));
+  await f.app.close(); const dir = mkdtempSync(join(tmpdir(), 'jar-')); writeFileSync(join(dir, 'dimbledime.db'), file); const t = await boot(dir), again = t.person();
+  assert.equal(t.app.db.prepare('SELECT COUNT(*) n FROM sessions').get().n, 0); assert.equal((await again.call('/api/login', { username: 'pat', password: 'long enough pw' })).status, 200); await t.app.close();
+});
+
+test('parents can still open the app and download a backup when the daily copies are unreachable', async () => {
+  const f = await family(), dir = join(f.dir, 'snapshots'); renameSync(dir, dir + '-away'); writeFileSync(dir, 'in the way'); f.app.tick();
+  const s = await f.mom.state(); assert.equal(s.status, 200); assert.deepEqual(s.copies, { last: null, late: true, saved: null }); assert.equal((await f.maya.state()).status, 200);
+  assert.equal((await (await files(f, 'pat', 'long enough pw'))('/api/backup', { password: 'long enough pw' })).status, 200);
+  rmSync(dir); f.app.tick(); assert.equal((await f.mom.state()).copies.late, false); // it makes the folder again by itself
+  await f.app.close();
 });
 
 test('wrong passwords for a backup and for a password change share one limit', async () => {

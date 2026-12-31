@@ -48,7 +48,7 @@ function mayReload() {
 async function download(path, data) {
   const { name, blob } = await call(path, data, true), a = document.createElement('a'), at = URL.createObjectURL(blob);
   a.href = at; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(at), 60_000);
-  say(`Saved as ${name}`);
+  say(`Downloaded ${name}`);
 }
 const typing = () => [...document.querySelectorAll('#gate input')].some((i) => i.value);
 let turn = 0;
@@ -195,7 +195,7 @@ function draw() {
   if (tab === 'home' && P) {
     const waiting = S.chores.filter((c) => c.status === 'waiting'), w = waiting.length + S.requests.length, all = S.kids.reduce((a, x) => a + total(x), 0);
     sub = `<p>${S.kids.length ? `${all < 0 ? `The kids owe you <b>${usd(-all)}</b>` : `You owe the kids <b>${usd(all)}</b>`} in total. ${w ? w + ' waiting for you.' : 'Nothing is waiting for you.'}` : 'Add a child to open their jars.'}</p>`;
-    if (S.copies.late) m += `<p class="note" style="margin-top:20px"><b>The daily copy of your records isn't working.</b> ${S.copies.last ? `The last one was made ${nice(S.copies.last)}.` : 'None has been made yet.'} The computer Dimbledime runs on may be out of space. Download a full backup in <b>Settings</b>, then see "Look after it" in the guides.</p>`;
+    if (S.copies.late) m += `<p class="note" style="margin-top:20px"><b>The daily copy of your records isn't working.</b> ${S.copies.last ? `The last one was made ${nice(S.copies.last)}.` : 'Dimbledime can\'t find one.'} The computer Dimbledime runs on may be out of space. Download a full backup in <b>Settings</b>, then see "Look after it" in the guides.</p>`;
     if (w) m += '<h2>Needs your OK</h2><div>' + S.requests.map((a) => `<div class="row stack"><div class="grow"><b>${esc(a.note)}</b><small>${wants(a, 1)}</small>${dips(a)}</div><div class="btns">${btn('yes', a.id, 'Approve', 1)}${btn('part', a.id, 'Change')}${btn('no', a.id, 'Decline')}</div></div>`).join('') + waiting.map((c) => chore(c, 1)).join('') + '</div>';
     m += asked() + '<h2>Kids</h2>' + S.kids.map((k) => `<section class="kid"><div class="top"><h3>${esc(k.name)}</h3><small>${usd(k.allowance)} on ${nice(k.next)}</small></div>${jars(k)}${k.bal.spend < 0 ? `<div style="margin-bottom:14px">${owes(k, 1)}</div>` : ''}<div class="btns">${btn('add', k.id, 'Add money', 1)}${btn('spent', k.id, 'Record spending')}${btn('move', k.id, 'Move')}${S.kids.length > 1 ? btn('transfer', k.id, 'Send to…') : ''}${btn('newjar', k.id, 'Add a jar')}</div>${hustles(k).length ? '<div class="hus">' + hustles(k).join('') + '</div>' : ''}</section>`).join('') + (S.kids.length ? '<small>One coin is up to $2. A full jar holds $80 or more. Tap a jar to see what went in and out.</small>' : btn('newkid', '', 'Add a child', 1)) + (S.kids.length ? `<p class="btns" style="margin-top:14px">${btn('askfor', '', 'Ask a child for money')}</p>` : '');
   } else if (tab === 'home') {
@@ -363,7 +363,7 @@ const A = {
   restore: (i) => act('restore', { id: +i }, 'Restored'),
   newparent() { open('Add a parent', inp('name', 'First name', '', 'autocomplete="off"') + inp('username', 'Username', '', 'autocomplete="off" autocapitalize="none"') + secret('pw', 'Password, at least 10 characters', 'new-password'), 'Add parent', () => act('addParent', { name: val('name'), username: val('username'), password: $('f-pw').value }, 'Parent added')); },
   history: () => download('/api/history'),
-  backup() { open('Download a full backup', `<p>It holds your family's names, history and settings, and everyone's passwords in scrambled form. Anyone with the file can read your records, so keep it private.</p>${secret('cur', 'Your password', 'current-password')}`, 'Download', () => download('/api/backup', { password: $('f-cur').value })); },
+  backup() { open('Download a full backup', `<p>It holds your family's names, history and settings, and everyone's passwords in scrambled form. Anyone with the file can read your records, so keep it private.</p>${secret('cur', 'Your password', 'current-password')}`, 'Download', async () => { await download('/api/backup', { password: $('f-cur').value }); await call('/api/backup/received', {}).catch(() => {}); }); },
   password() { open('Change password', secret('cur', 'Current password or PIN', 'current-password') + secret('pw', 'New password or PIN', 'new-password'), 'Change', async () => { await call('/api/password', { current: $('f-cur').value, password: $('f-pw').value }); say('Changed. Other devices were signed out.'); }); },
   async logout() { await call('/api/logout', {}); await load(); },
 };

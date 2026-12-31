@@ -2,7 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { cleanCopy } from './db.js';
 
 const TYPES = { allowance: 'Allowance', interest: 'Interest', debt: 'Interest owed', add: 'Money in', spend: 'Spending', move: 'Move', send: 'Payment', chore: 'Chore', missed: 'Missed chore', import: 'Imported', 'import move': 'Imported move', old: 'Earlier entry' };
 const HEAD = ['Date', 'Child', 'Jar', 'Description', 'Amount', 'Balance', 'Type', 'Entered by'];
@@ -19,17 +19,10 @@ export function historyCsv(db, me) {
   return '\uFEFF' + [HEAD, ...lines].map((l) => l.join(',')).join('\r\n') + '\r\n'; // the first character tells Excel it's UTF-8
 }
 
-// A complete copy that can be restored. It leaves out who is signed in where, so it can't be used to sign in as anyone.
-// It's built in the system's temporary folder, which is memory in the container, so it still works when the data disk is full.
+// The same kind of copy as the daily ones, for a parent to download. It's built in the system's temporary folder, which is
+// memory in the container, so it still works when the data disk is full.
 export function backupCopy(db) {
   const dir = mkdtempSync(join(tmpdir(), 'dimbledime-backup-')), file = join(dir, 'copy.db'); // only this account can open the folder
-  try {
-    db.prepare('VACUUM INTO ?').run(file);
-    const copy = new DatabaseSync(file);
-    try {
-      copy.exec('PRAGMA journal_mode = DELETE; DELETE FROM sessions; DELETE FROM devices; DELETE FROM lockouts; VACUUM;');
-      if (copy.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') throw new Error('The backup copy is damaged.');
-    } finally { copy.close(); }
-    return readFileSync(file);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { cleanCopy(db, file); return readFileSync(file); }
+  finally { rmSync(dir, { recursive: true, force: true }); }
 }

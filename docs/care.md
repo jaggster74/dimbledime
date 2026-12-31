@@ -49,7 +49,7 @@ This replaces what's in the app now with what was in the backup. Anything added 
    docker compose up -d
    ```
 
-After restoring a file you downloaded, everyone signs in again.
+After a restore, everyone signs in again.
 
 If it doesn't say `Restored`, stop and [get help](use-ai.md). The records from just before the restore are kept inside the app as `before-restore.db`, until the next restore.
 

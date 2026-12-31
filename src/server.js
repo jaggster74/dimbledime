@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, mkdirSync, renameSync, rmSync, existsSync } 
 import { join, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { openDb, tx } from './db.js';
+import { openDb, cleanCopy, tx } from './db.js';
 import { Bank, Problem, SETS_PASSWORD, plus } from './bank.js';
 import { historyCsv, backupCopy } from './export.js';
 import { hashPassword, checkPassword, newSession, newToken, endSession, endAllSessions, sessionUser, clearGuard, addressOf, Guard, Gate, Rate } from './auth.js';
@@ -58,15 +58,17 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   function snapshot() {
     const dir = join(dataDir, 'snapshots'), name = `dimbledime-${bank.today()}.db`;
     if (existsSync(join(dir, name))) return;
+    mkdirSync(dir, { recursive: true });
     const tmp = join(dir, 'partial.tmp');
-    rmSync(tmp, { force: true });
-    db.prepare('VACUUM INTO ?').run(tmp);
+    cleanCopy(db, tmp);
     renameSync(tmp, join(dir, name));
     for (const old of readdirSync(dir).filter((f) => /^dimbledime-.*\.db$/.test(f)).sort().slice(0, -7)) rmSync(join(dir, old));
   }
   // For parents: the newest daily copy, whether it's overdue, and when a parent last downloaded a backup.
   function copies() {
-    const today = bank.today(), last = readdirSync(join(dataDir, 'snapshots')).map((f) => /^dimbledime-(\d{4}-\d\d-\d\d)\.db$/.exec(f)?.[1]).filter((d) => d && d <= today).sort().at(-1) ?? null;
+    const today = bank.today(); let found = [];
+    try { found = readdirSync(join(dataDir, 'snapshots')); } catch (e) { log("Couldn't look at the daily copies:", e.message); } // the warning matters most when this fails
+    const last = found.map((f) => /^dimbledime-(\d{4}-\d\d-\d\d)\.db$/.exec(f)?.[1]).filter((d) => d && d <= today).sort().at(-1) ?? null;
     const n = db.prepare("SELECT value FROM settings WHERE key = 'last_download'").get()?.value;
     return { last, late: !last || last < plus(today, -1), saved: n ? String(n).replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3') : null };
   }
@@ -179,11 +181,16 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
       ownTry(me);
       if (!(await slow(() => checkOwn(me, a.password)))) throw new Problem("That password isn't right.", 403);
       if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
-      const today = bank.today(), file = backupCopy(db);
-      // Only for showing the date, so a full disk mustn't stop the download.
-      try { db.prepare("INSERT INTO settings VALUES ('last_download', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(Number(today.replaceAll('-', ''))); } catch (e) { log("Couldn't save the download date:", e.message); }
+      return sendFile(res, `dimbledime-${bank.today()}.db`, 'application/vnd.sqlite3', backupCopy(db));
+    }
+    // The page says so once it has the whole file, so a download that was cut off never counts.
+    if (route === 'POST /api/backup/received') {
+      if (me.role !== 'parent') throw new Problem('Only a parent can do that.', 403);
+      await body(req);
+      if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
+      db.prepare("INSERT INTO settings VALUES ('last_download', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(Number(bank.today().replaceAll('-', '')));
       changed();
-      return sendFile(res, `dimbledime-${today}.db`, 'application/vnd.sqlite3', file);
+      return send(res, 200, { ok: true });
     }
     if (route === 'POST /api/import') {
       if (me.role !== 'parent') throw new Problem('Only a parent can do that.', 403);
