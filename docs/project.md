@@ -14,6 +14,7 @@ Families should be able to run an allowance app for free, without handing their 
 | `src/auth.js` | Passwords, sessions, lockouts and limits on sign-in tries |
 | `src/db.js` | The database layout and upgrades |
 | `src/server.js` | The web server, live updates and daily copies |
+| `src/export.js` | The spreadsheet and backup downloads |
 | `src/reset-password.js` | Command-line password reset |
 | `public/` | What the browser shows. `import.js` reads history files. |
 | `test/bank.test.js` | Automated tests |
@@ -37,6 +38,7 @@ Families should be able to run an allowance app for free, without handing their 
 | A parent confirms every missed chore | Money is never taken by a timer. |
 | A finished chore stays with the child who did it | Turns can change before a parent gets to approve it. |
 | Known browsers are counted separately from strangers | A stranger's wrong guesses don't lock out the family's own phones. |
+| A full backup asks for the password again | It holds everyone's records, so an unlocked phone isn't enough. |
 | The container has no extra privileges and a read-only system | If something goes wrong in the app, there's less it can reach. |
 | Its own Cloudflare tunnel | It doesn't touch other tunnels, and opens no port. |
 
@@ -61,7 +63,6 @@ Nothing here is promised:
 - Other currencies and languages
 - Allowances every two weeks or by age
 - Loans, shared bills, first-come chores, and a shared family tablet
-- Export
 - Notifications
 - A ready-made image, so nobody has to build it
 - An Android app file that works with any family's server

@@ -4,31 +4,40 @@ Run every command on this page in a terminal opened in your Dimbledime folder, a
 
 ## Back up
 
-Dimbledime saves a copy of its records once a day and keeps the last seven. They're on the same computer, so if it breaks, they're gone too. Copy them somewhere else about once a month.
+Dimbledime saves a copy of its records once a day and keeps the last seven. They're on the same computer, so if it breaks, they're gone too. Keep a copy somewhere else, and make a new one about once a month.
 
-1. Run:
+1. Sign in as a parent and open **Settings**.
+2. Beside **Full backup**, choose **Download**, then type your password.
+3. Move the file to another device, a USB stick or a private cloud folder.
 
-   ```
-   docker compose cp dimbledime:/data/snapshots/. ./my-backups
-   ```
+Keep backups private, because they hold your family's records.
 
-2. Find the new **my-backups** folder inside your Dimbledime folder.
-3. Copy it to a USB stick or a private cloud folder.
+**The daily copies.** If you can't sign in, or want one from a few days ago, this command copies all seven into a **my-backups** folder inside your Dimbledime folder:
 
-The newest copy can be up to a day old. Keep backups private, because they hold your family's records.
+```
+docker compose cp dimbledime:/data/snapshots/. ./my-backups
+```
+
+**If Home says the daily copy isn't working,** download a full backup first. Then free up space on the computer that runs Dimbledime, and restart the app with `docker compose restart`. If the warning is still there a few minutes later, [get help](use-ai.md).
+
+## Get a spreadsheet
+
+In **Settings**, choose **Download** beside **Spreadsheet**. It lists every entry for every child, with the balance after each one, and opens in Excel or Google Sheets. Children can download their own.
+
+A spreadsheet can't be used to restore the app, because it leaves out chores, goals, sign-ins and settings. Use a full backup for that.
 
 ## Restore a backup
 
 This replaces what's in the app now with what was in the backup. Anything added since then is lost.
 
-1. Check that the backup is in the **my-backups** folder, and note its name, such as `dimbledime-2027-01-15.db`.
+1. Put the backup in a folder named **my-backups** inside your Dimbledime folder. Note its name, such as `dimbledime-2027-01-15.db`.
 2. Stop the app:
 
    ```
    docker compose stop
    ```
 
-3. Change the date in this command to match your file, then run it:
+3. Change the name in this command to match your file, then run it:
 
    ```
    docker compose run --rm --no-deps -v "${PWD}/my-backups:/backup:ro" --entrypoint sh dimbledime -c "cd /data && cp /backup/dimbledime-2027-01-15.db restored.db && mv dimbledime.db before-restore.db && rm -f dimbledime.db-wal dimbledime.db-shm && mv restored.db dimbledime.db && echo Restored"
@@ -39,6 +48,8 @@ This replaces what's in the app now with what was in the backup. Anything added 
    ```
    docker compose up -d
    ```
+
+After a restore, everyone signs in again.
 
 If it doesn't say `Restored`, stop and [get help](use-ai.md). The records from just before the restore are kept inside the app as `before-restore.db`, until the next restore.
 
@@ -54,11 +65,11 @@ If it doesn't say `Restored`, stop and [get help](use-ai.md). The records from j
    ```
 
 5. Check the jars. Your records carry over, because Docker keeps them outside the folder.
-6. Once you're happy, move **my-backups** to the new folder and delete the old one.
+6. Once you're happy, delete the old folder. If it has a **my-backups** folder, move that to the new one first.
 
 ## Once a month
 
-- Copy your backups somewhere else.
+- Download a full backup and keep it on another device.
 - Install updates for Docker Desktop and your computer.
 - Check for a new version of Dimbledime. The [revision history](../CHANGELOG.md) says what changed.
 

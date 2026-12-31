@@ -3,8 +3,9 @@ import { readFileSync, readdirSync, mkdirSync, renameSync, rmSync, existsSync } 
 import { join, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { openDb, tx } from './db.js';
-import { Bank, Problem, SETS_PASSWORD } from './bank.js';
+import { openDb, cleanCopy, cleanOldCopy, tx } from './db.js';
+import { Bank, Problem, SETS_PASSWORD, plus } from './bank.js';
+import { historyCsv, backupCopy } from './export.js';
 import { hashPassword, checkPassword, newSession, newToken, endSession, endAllSessions, sessionUser, clearGuard, addressOf, Guard, Gate, Rate } from './auth.js';
 
 const VERSION = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version;
@@ -41,7 +42,8 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   const site = publicUrl ? new URL(publicUrl) : null;
   if (addressHeader.toLowerCase() === 'cf-connecting-ip' && site?.protocol !== 'https:') throw new Error('With CLIENT_IP_HEADER=CF-Connecting-IP, set PUBLIC_URL to your https:// address.');
   if (ownCode && ownCode.length < 10) throw new Error('SETUP_CODE needs at least 10 characters.');
-  mkdirSync(join(dataDir, 'snapshots'), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  try { mkdirSync(join(dataDir, 'snapshots'), { recursive: true }); } catch (e) { log("Couldn't make the folder for daily copies:", e.message); } // parents are warned in the app
   const db = openDb(join(dataDir, 'dimbledime.db'));
   const bank = new Bank(db, clock), guard = new Guard(db, () => bank.clock().getTime()), gate = new Gate(), strangersGate = new Gate(1, 10), setupRate = new Rate(10, 15 * 60_000), pwRates = new Map(), files = stamp(loadFiles()), streams = new Set();
   const empty = () => !db.prepare('SELECT 1 FROM users LIMIT 1').get();
@@ -57,11 +59,23 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   function snapshot() {
     const dir = join(dataDir, 'snapshots'), name = `dimbledime-${bank.today()}.db`;
     if (existsSync(join(dir, name))) return;
+    mkdirSync(dir, { recursive: true });
     const tmp = join(dir, 'partial.tmp');
-    rmSync(tmp, { force: true });
-    db.prepare('VACUUM INTO ?').run(tmp);
+    cleanCopy(db, tmp);
     renameSync(tmp, join(dir, name));
     for (const old of readdirSync(dir).filter((f) => /^dimbledime-.*\.db$/.test(f)).sort().slice(0, -7)) rmSync(join(dir, old));
+  }
+  function cleanOldCopies() {
+    let found = []; const dir = join(dataDir, 'snapshots'); try { found = readdirSync(dir); } catch { return; }
+    for (const f of found.filter((x) => /^(dimbledime|before-upgrade)-.*\.db$/.test(x))) try { if (cleanOldCopy(join(dir, f))) log(`Took old sign-ins out of ${f}.`); } catch (e) { log(`Couldn't clean ${f}:`, e.message); }
+  }
+  // For parents: the newest daily copy, whether it's overdue, and when a parent last downloaded a backup.
+  function copies() {
+    const today = bank.today(); let found = [];
+    try { found = readdirSync(join(dataDir, 'snapshots')); } catch (e) { log("Couldn't look at the daily copies:", e.message); } // the warning matters most when this fails
+    const last = found.map((f) => /^dimbledime-(\d{4}-\d\d-\d\d)\.db$/.exec(f)?.[1]).filter((d) => d && d <= today).sort().at(-1) ?? null;
+    const n = db.prepare("SELECT value FROM settings WHERE key = 'last_download'").get()?.value;
+    return { last, late: !last || last < plus(today, -1), saved: n ? String(n).replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3') : null };
   }
   function tick() {
     try { if (bank.catchUp()) changed(); } catch (e) { log('Scheduled payments failed:', e); }
@@ -82,6 +96,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   const secure = (req) => (site ? site.protocol === 'https:' : String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https');
   const setCookie = (req, res, v, age, name = 'dimbledime') => res.appendHeader('Set-Cookie', `${cookieName(req, name)}=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure(req) ? '; Secure' : ''}`);
   const send = (res, status, data) => { res.writeHead(status, { ...HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
+  const sendFile = (res, name, type, data) => { const b = Buffer.from(data); res.writeHead(200, { ...HEADERS, 'Content-Type': type, 'Content-Length': b.length, 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store' }); res.end(b); };
   async function body(req, max = 16384) {
     if (!/^application\/json\b/.test(req.headers['content-type'] || '')) throw new Problem('Send JSON.', 415);
     const o = req.headers.origin;
@@ -96,6 +111,9 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   // Unknown browsers wait in their own line, so a flood of them can't hold up everyone else.
   const busy = () => { throw new Problem('The server is busy. Try again in a moment.', 503); };
   const slow = async (fn, g = gate) => { const r = await g.run(fn); if (!r) busy(); return r.value; };
+  // Someone already signed in types their password again. Both places that ask share one limit on tries.
+  const ownTry = (me) => { if (!pwRates.has(me.id)) pwRates.set(me.id, new Rate(5, 15 * 60_000)); if (gate.full) busy(); locked(pwRates.get(me.id).ok() ? 0 : 15); };
+  const checkOwn = (me, pw) => checkPassword(String(pw ?? '').slice(0, 200), db.prepare('SELECT pass FROM users WHERE id = ?').get(me.id).pass);
   // Starts a session and remembers this browser for this account. After a password change the browser
   // gets a new device cookie, so a copy of the old one is worthless.
   function signIn(req, res, user, trusted, fresh = false) {
@@ -106,7 +124,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
 
   async function api(req, res, url) {
     const token = cookie(req), me = sessionUser(db, token), route = `${req.method} ${url.pathname}`;
-    if (route === 'GET /api/state') return send(res, 200, me ? { ...bank.state(me, url.searchParams.get('limit')), version: VERSION } : { setup: empty() });
+    if (route === 'GET /api/state') return send(res, 200, me ? { ...bank.state(me, url.searchParams.get('limit')), ...(me.role === 'parent' && { copies: copies() }), version: VERSION } : { setup: empty() });
     if (route === 'POST /api/setup') {
       const a = await body(req);
       if (!empty()) throw new Problem('This app is already set up.', 409);
@@ -143,11 +161,9 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
     if (route === 'POST /api/logout') { await body(req); endSession(db, token); dropStreams(); setCookie(req, res, '', 0); return send(res, 200, { ok: true }); }
     if (route === 'POST /api/password') {
       const a = await body(req), next = password(a.password, me.role);
-      if (!pwRates.has(me.id)) pwRates.set(me.id, new Rate(5, 15 * 60_000));
-      if (gate.full) busy();
-      locked(pwRates.get(me.id).ok() ? 0 : 15);
+      ownTry(me);
       // Both hashes in one turn, so a server that gets busy in between can't use up a try for nothing.
-      const pass = await slow(async () => (await checkPassword(String(a.current ?? '').slice(0, 200), db.prepare('SELECT pass FROM users WHERE id = ?').get(me.id).pass)) && hashPassword(next));
+      const pass = await slow(async () => (await checkOwn(me, a.current)) && hashPassword(next));
       if (!pass) throw new Problem("Your current password isn't right.", 403);
       if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
       tx(db, () => { db.prepare('UPDATE users SET pass = ? WHERE id = ?').run(pass, me.id); endAllSessions(db, me.id); clearGuard(db, me.id); });
@@ -158,6 +174,28 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
       bank.catchUp();
       const q = Object.fromEntries(url.searchParams);
       return send(res, 200, bank.jarLog(me, { ...q, child: Number(q.child) }));
+    }
+    if (route === 'GET /api/history') {
+      bank.catchUp();
+      return sendFile(res, `dimbledime-history-${bank.today()}.csv`, 'text/csv; charset=utf-8', historyCsv(db, me));
+    }
+    // The file holds the whole family's records and scrambled passwords, so being signed in isn't enough.
+    if (route === 'POST /api/backup') {
+      if (me.role !== 'parent') throw new Problem('Only a parent can do that.', 403);
+      const a = await body(req);
+      ownTry(me);
+      if (!(await slow(() => checkOwn(me, a.password)))) throw new Problem("That password isn't right.", 403);
+      if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
+      return sendFile(res, `dimbledime-${bank.today()}.db`, 'application/vnd.sqlite3', backupCopy(db));
+    }
+    // The page says so once it has the whole file, so a download that was cut off never counts.
+    if (route === 'POST /api/backup/received') {
+      if (me.role !== 'parent') throw new Problem('Only a parent can do that.', 403);
+      await body(req);
+      if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
+      db.prepare("INSERT INTO settings VALUES ('last_download', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(Number(bank.today().replaceAll('-', '')));
+      changed();
+      return send(res, 200, { ok: true });
     }
     if (route === 'POST /api/import') {
       if (me.role !== 'parent') throw new Problem('Only a parent can do that.', 403);
@@ -203,7 +241,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   });
   server.requestTimeout = 15_000; // for a whole request to arrive, checked every 5 seconds; live updates aren't affected
   server.headersTimeout = 10_000;
-  tick();
+  cleanOldCopies(); tick();
   const timers = [setInterval(tick, 60_000), setInterval(() => { dropStreams(); tell(': ping\n\n'); }, 25_000)];
   const close = () => new Promise((done) => { timers.forEach(clearInterval); for (const s of streams) s.res.end(); server.close(() => { db.close(); done(); }); server.closeAllConnections(); });
   return { server, bank, db, tick, close, setupCode };

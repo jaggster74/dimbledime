@@ -8,7 +8,7 @@ const nice = (s) => { const [y, m, d] = s.split('-').map(Number); return new Dat
 let S = null, tab = 'home', limit = 60, submit = null, toastT, live = null;
 
 // Server
-async function call(path, data) {
+async function call(path, data, file) {
   let r;
   try { r = await fetch(path, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}); }
   catch {
@@ -26,6 +26,7 @@ async function call(path, data) {
     throw new Error("Can't reach the server. Nothing was changed.");
   }
   $('off').hidden = true;
+  if (file && r.ok) return { name: /filename="([^"]+)"/.exec(r.headers.get('content-disposition'))?.[1] ?? 'dimbledime', blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
   const v = await r.json().catch(() => ({}));
   if (r.status === 401 && S?.me) { S = {}; $('dlg').close(); setTimeout(load); }
   if (!r.ok) throw Object.assign(new Error(v.error || 'Something went wrong.'), { status: r.status });
@@ -43,6 +44,11 @@ function mayReload() {
     sessionStorage.setItem('reloaded', Date.now());
     return true;
   } catch { return false; }
+}
+async function download(path, data) {
+  const { name, blob } = await call(path, data, true), a = document.createElement('a'), at = URL.createObjectURL(blob);
+  a.href = at; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(at), 60_000);
+  say(`Downloaded ${name}`);
 }
 const typing = () => [...document.querySelectorAll('#gate input')].some((i) => i.value);
 let turn = 0;
@@ -189,6 +195,7 @@ function draw() {
   if (tab === 'home' && P) {
     const waiting = S.chores.filter((c) => c.status === 'waiting'), w = waiting.length + S.requests.length, all = S.kids.reduce((a, x) => a + total(x), 0);
     sub = `<p>${S.kids.length ? `${all < 0 ? `The kids owe you <b>${usd(-all)}</b>` : `You owe the kids <b>${usd(all)}</b>`} in total. ${w ? w + ' waiting for you.' : 'Nothing is waiting for you.'}` : 'Add a child to open their jars.'}</p>`;
+    if (S.copies.late) m += `<p class="note" style="margin-top:20px"><b>The daily copy of your records isn't working.</b> ${S.copies.last ? `The last one was made ${nice(S.copies.last)}.` : 'Dimbledime can\'t find one.'} The computer Dimbledime runs on may be out of space. Download a full backup in <b>Settings</b>, then see "Look after it" in the guides.</p>`;
     if (w) m += '<h2>Needs your OK</h2><div>' + S.requests.map((a) => `<div class="row stack"><div class="grow"><b>${esc(a.note)}</b><small>${wants(a, 1)}</small>${dips(a)}</div><div class="btns">${btn('yes', a.id, 'Approve', 1)}${btn('part', a.id, 'Change')}${btn('no', a.id, 'Decline')}</div></div>`).join('') + waiting.map((c) => chore(c, 1)).join('') + '</div>';
     m += asked() + '<h2>Kids</h2>' + S.kids.map((k) => `<section class="kid"><div class="top"><h3>${esc(k.name)}</h3><small>${usd(k.allowance)} on ${nice(k.next)}</small></div>${jars(k)}${k.bal.spend < 0 ? `<div style="margin-bottom:14px">${owes(k, 1)}</div>` : ''}<div class="btns">${btn('add', k.id, 'Add money', 1)}${btn('spent', k.id, 'Record spending')}${btn('move', k.id, 'Move')}${S.kids.length > 1 ? btn('transfer', k.id, 'Send to…') : ''}${btn('newjar', k.id, 'Add a jar')}</div>${hustles(k).length ? '<div class="hus">' + hustles(k).join('') + '</div>' : ''}</section>`).join('') + (S.kids.length ? '<small>One coin is up to $2. A full jar holds $80 or more. Tap a jar to see what went in and out.</small>' : btn('newkid', '', 'Add a child', 1)) + (S.kids.length ? `<p class="btns" style="margin-top:14px">${btn('askfor', '', 'Ask a child for money')}</p>` : '');
   } else if (tab === 'home') {
@@ -221,8 +228,10 @@ function draw() {
       m += '<h2>Parents</h2><div>' + S.parents.map((p) => `<div class="row"><div class="grow"><b>${esc(p.name)}</b><small>Username: ${esc(p.username)}</small></div>${p.id === S.me.id ? '' : btn('archparent', p.id, 'Archive')}</div>`).join('') + `</div><p style="margin-top:14px">${btn('newparent', '', 'Add a parent')}</p>`;
       m += `<h2>Family rules</h2><div class="row"><div class="grow"><b>Children paying each other or you</b><small>${S.freeSend ? `Up to ${usd(S.freeSend)} a day each without asking. More needs your OK.` : 'Every payment needs your OK.'}</small></div>${btn('free', '', 'Change')}</div><div class="row"><div class="grow"><b>Chore turns</b><small>The next child takes over every ${DAYS[S.weekDay]}.</small></div>${btn('weekday', '', 'Change')}</div>`;
       m += '<h2>Import history</h2>' + (S.kids.length ? `<p>Bring in balances and history from FamZoo, or any spreadsheet saved as CSV.</p><p class="btns" style="margin-top:12px">${btn('import', '', 'Import a file')}</p>` : '<p class="soft">Add your children first.</p>') + (S.imports.length ? '<div style="margin-top:10px">' + S.imports.map((x) => `<div class="row"><div class="grow"><b>${esc(x.file)}</b><small>${x.entries} ${x.entries === 1 ? 'entry' : 'entries'}, ${nice(x.day)}${x.undone ? ' (undone)' : ''}</small></div>${x.undone ? '' : btn('unimport', x.id, 'Undo')}</div>`).join('') + '</div>' : '');
+      m += `<h2>Your records</h2><div><div class="row"><div class="grow"><b>Spreadsheet</b><small>Every entry for every child, for Excel or Google Sheets.</small></div>${btn('history', '', 'Download')}</div><div class="row"><div class="grow"><b>Full backup</b><small>Everything in the app, ready to restore. Keep it on another device.</small><small>Last downloaded: ${S.copies.saved ? nice(S.copies.saved) + ', ' + S.copies.saved.slice(0, 4) : 'never'}</small></div>${btn('backup', '', 'Download')}</div></div>`;
       if (S.archived.length) m += '<h2>Archived</h2><div>' + S.archived.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b><small>${u.role === 'child' ? 'Child' : 'Parent'}, username: ${esc(u.username)}</small></div>${btn('restore', u.id, 'Restore')}</div>`).join('') + '</div>';
     }
+    else m = `<h2>Your history</h2><p>A spreadsheet of everything in and out of your jars.</p><p class="btns" style="margin-top:12px">${btn('history', '', 'Download')}</p>`;
     m += `<h2>Your account</h2><p class="btns">${btn('password', '', 'Change password')}${btn('logout', '', 'Sign out')}</p>${MINE ? `<p class="soft" style="margin-top:28px">Dimbledime version ${esc(MINE)}</p>` : ''}`;
   }
   $('hero').innerHTML = `<h1>${title}</h1>${sub}`; $('main').innerHTML = m;
@@ -353,6 +362,8 @@ const A = {
   archparent(i) { open(`Archive ${S.parents.find((p) => p.id === +i).name}?`, '<p>They are signed out everywhere and can no longer sign in. You can restore them later.</p>', 'Archive', () => act('archiveParent', { id: +i }, 'Archived')); },
   restore: (i) => act('restore', { id: +i }, 'Restored'),
   newparent() { open('Add a parent', inp('name', 'First name', '', 'autocomplete="off"') + inp('username', 'Username', '', 'autocomplete="off" autocapitalize="none"') + secret('pw', 'Password, at least 10 characters', 'new-password'), 'Add parent', () => act('addParent', { name: val('name'), username: val('username'), password: $('f-pw').value }, 'Parent added')); },
+  history: () => download('/api/history'),
+  backup() { open('Download a full backup', `<p>It holds your family's names, history and settings, and everyone's passwords in scrambled form. Anyone with the file can read your records, so keep it private.</p>${secret('cur', 'Your password', 'current-password')}`, 'Download', async () => { await download('/api/backup', { password: $('f-cur').value }); await call('/api/backup/received', {}).catch(() => {}); }); },
   password() { open('Change password', secret('cur', 'Current password or PIN', 'current-password') + secret('pw', 'New password or PIN', 'new-password'), 'Change', async () => { await call('/api/password', { current: $('f-cur').value, password: $('f-pw').value }); say('Changed. Other devices were signed out.'); }); },
   async logout() { await call('/api/logout', {}); await load(); },
 };
