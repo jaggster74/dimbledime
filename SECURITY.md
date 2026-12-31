@@ -21,3 +21,4 @@ Only the newest one. [Update](docs/care.md#update) before reporting, if you can.
 - Over plain HTTP, passwords and PINs cross your network unencrypted.
 - Anyone who can sign in to the computer it runs on can read its data. So can anyone who has a backup file.
 - A parent account can see and change everything in the family.
+- An AI assistant a parent connects can read the records of the children they picked, and the company that runs it receives them. See [Connect an AI assistant](docs/assistants.md).

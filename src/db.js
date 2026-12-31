@@ -271,6 +271,36 @@ const MIGRATIONS = [
   ALTER TABLE turns ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE turns ADD COLUMN loose INTEGER NOT NULL DEFAULT 0;
   `,
+  // AI assistants a parent has connected, and what each one did. Tokens are kept only as hashes.
+  `
+  CREATE TABLE assistants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    level TEXT NOT NULL CHECK (level IN ('read','write')),
+    free INTEGER NOT NULL DEFAULT 0 CHECK (free >= 0), -- cents a day it may record without a parent's OK
+    spent INTEGER NOT NULL DEFAULT 0,
+    spent_day TEXT,
+    site TEXT, -- where its sign-in goes back to. Blank for a key.
+    client TEXT,
+    by_user INTEGER NOT NULL REFERENCES users(id),
+    day TEXT NOT NULL,
+    used TEXT,
+    active INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE TABLE assistant_kids (assistant INTEGER NOT NULL REFERENCES assistants(id), child INTEGER NOT NULL REFERENCES users(id), PRIMARY KEY (assistant, child));
+  CREATE TABLE assistant_tokens (
+    token_hash TEXT PRIMARY KEY,
+    assistant INTEGER NOT NULL REFERENCES assistants(id),
+    use TEXT NOT NULL CHECK (use IN ('key','access','refresh')),
+    expires INTEGER,
+    spent INTEGER -- when a refresh token was swapped for a new one
+  );
+  CREATE TABLE assistant_clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, uris TEXT NOT NULL, secret_hash TEXT, at INTEGER NOT NULL);
+  ALTER TABLE ledger ADD COLUMN assistant INTEGER REFERENCES assistants(id);
+  ALTER TABLE requests ADD COLUMN assistant INTEGER REFERENCES assistants(id);
+  ALTER TABLE turns ADD COLUMN assistant INTEGER REFERENCES assistants(id);
+  ALTER TABLE chores ADD COLUMN assistant INTEGER REFERENCES assistants(id); -- who added it
+  `,
 ];
 
 // "target" is only for tests that need a database from an older version.

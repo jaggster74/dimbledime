@@ -1,3 +1,4 @@
+import { choices, watchChoices, chosen as picked } from './choices.js';
 import { parseCsv, readTable, readEntries, suggest } from './import.js';
 const $ = (i) => document.getElementById(i);
 const FIRST = ['spend', 'save', 'give'], COLORS = ['orange', 'blue', 'pink', 'green', 'purple', 'teal', 'gold', 'red'];
@@ -45,6 +46,7 @@ function mayReload() {
     return true;
   } catch { return false; }
 }
+async function copy(t) { try { await navigator.clipboard.writeText(t); say('Copied'); } catch { throw new Error('Copying is blocked here. Press and hold to copy it instead.'); } }
 async function download(path, data) {
   const { name, blob } = await call(path, data, true), a = document.createElement('a'), at = URL.createObjectURL(blob);
   a.href = at; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(at), 60_000);
@@ -114,6 +116,7 @@ const hustles = (k) => k.jars.filter((j) => j.kind === 'hustle').map((j) => `<di
 // What a waiting request is asking for, in words.
 const wants = (a, P) => {
   const k = kid(a.child), n = P ? esc(k.name) : 'You', v = P ? 's' : '';
+  if (a.assistant) return `${esc(a.assistant)} wants to ${a.kind === 'spend' ? `record ${usd(a.amount)} of spending from` : `add ${usd(a.amount)} to`} ${P ? `${esc(k.name)}'s` : 'your'} ${jname(k, a.jar)}`;
   return { spend: `${n} ask${v} to spend ${usd(a.amount)} from ${jname(k, a.jar)}`, send: `${n} want${v} to send ${usd(a.amount)} to ${who(a.to)} from ${jname(k, a.jar)}`, back: `${n} paid ${usd(a.amount)} and want${v} it back in ${jname(k, a.jar)}`, earned: `${n} earned ${usd(a.amount)} for ${jname(k, a.jar)}.${P ? ' Approve once you have the money.' : ''}` }[a.kind];
 };
 // Before a parent approves: does this take Spend below zero?
@@ -155,7 +158,7 @@ const money = (c) => (c.pay ? usd(c.pay) : 'No pay');
 // One turn at a chore. P is true for a parent.
 function chore(c, P, who) {
   const by = { once: '', need: 'when it\'s needed', days: 'today', week: 'by ' + upto(c.ends), month: 'by ' + upto(c.ends) }[c.more && c.every !== 'once' ? 'week' : c.every];
-  const st = { todo: by || (P ? 'to do' : 'ready to do'), waiting: 'waiting for approval', late: 'not done ' + (c.every === 'days' ? 'on ' + nice(c.day) : c.every === 'month' ? 'in ' + MONTHS[+c.day.slice(5, 7) - 1] : 'the week of ' + nice(c.day)), done: (c.missed ? 'missed' : 'done') + (c.next && c.mine ? ', back ' + nice(c.next) : '') }[c.status];
+  const st = { todo: by || (P ? 'to do' : 'ready to do'), waiting: 'waiting for approval' + (c.assistant ? `, marked done by ${esc(c.assistant)}` : ''), late: 'not done ' + (c.every === 'days' ? 'on ' + nice(c.day) : c.every === 'month' ? 'in ' + MONTHS[+c.day.slice(5, 7) - 1] : 'the week of ' + nice(c.day)), done: (c.missed ? 'missed' : 'done') + (c.next && c.mine ? ', back ' + nice(c.next) : '') }[c.status];
   const x = c.status === 'waiting' && P ? btn('approve', c.id, 'Approve', 1) + btn('redo', c.id, 'Not yet') : c.status === 'todo' && !P ? btn('finish', c.id, 'Done', 1) : c.status === 'todo' ? btn('miss', c.id, 'Missed') : c.status === 'late' && P ? btn('miss', c.id, 'Decide', 1) + btn('forgive', c.id, 'Let it go') : '';
   return `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>${P && who ? esc(kid(c.child).name) + ', ' : ''}${P && who ? money(c).replace('No', 'no') : money(c)}, ${st}</small>${c.cost && c.status !== 'done' ? `<small>Costs ${usd(c.cost)} if missed</small>` : ''}</div>${x ? `<div class="btns">${x}</div>` : ''}</div>`;
 }
@@ -163,7 +166,7 @@ const dayList = (n) => (n === 127 ? 'Every day' : n === 62 ? 'Monday to Friday' 
 // A whole chore plan, for parents.
 function planRow(c) {
   const when = { once: 'Once', days: dayList(c.days), week: 'Every week', month: 'Every month', need: 'Whenever it\'s needed' }[c.every], names = c.kids.map((i) => esc(kid(i).name));
-  return `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>${when}${c.from ? `, ${MONTHS[c.from - 1]} to ${MONTHS[c.to - 1]}` : ''}, ${money(c).toLowerCase()}${c.on ? '' : ' (out of season)'}</small><small>${names.length > 1 ? `Turns: ${names.join(', then ')}` : names[0] ?? 'Nobody yet'}${c.on ? (c.turns ? '. Changes ' + nice(c.turns) : '') : '. Starts ' + nice(c.turns)}</small></div>${btn('editchore', c.id, 'Edit')}</div>`;
+  return `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>${when}${c.from ? `, ${MONTHS[c.from - 1]} to ${MONTHS[c.to - 1]}` : ''}, ${money(c).toLowerCase()}${c.on ? '' : ' (out of season)'}</small><small>${names.length > 1 ? `Turns: ${names.join(', then ')}` : names[0] ?? 'Nobody yet'}${c.on ? (c.turns ? '. Changes ' + nice(c.turns) : '') : '. Starts ' + nice(c.turns)}</small>${c.assistant ? `<small>Added by ${esc(c.assistant)}</small>` : ''}</div>${btn('editchore', c.id, 'Edit')}</div>`;
 }
 // Quick answers a child can give to recent money: thanks for what came in, or pay the same again.
 const recent = (d) => new Date(S.today) - new Date(d) < 14 * 864e5;
@@ -178,7 +181,7 @@ function asked() {
 }
 const activity = (P) => S.log.map((g) => {
   const sum = g.parts.reduce((a, x) => a + x.amount, 0);
-  return `<div class="row"><div class="grow"><b>${esc(g.note)}</b><small>${P ? esc(kid(g.child).name) + ', ' : ''}${nice(g.day)}</small><small>${g.parts.map((x) => esc(x.jar) + ' ' + usd(x.amount)).join(', ')}${g.undone ? ' (reversed)' : ''}</small>${g.thanks.length ? `<small class="ty">${g.thanks.map((t) => (t.id === S.me.id ? 'You' : esc(t.name))).join(' and ')} said thanks</small>` : ''}</div><span class="amt">${sum > 0 ? '+' : ''}${usd(sum)}</span>${P && !g.reverses && !g.undone && g.kind !== 'import move' ? btn('undo', g.grp, 'Undo') : ''}${!P && !g.undone && !g.reverses ? replies(g, sum) : ''}</div>`;
+  return `<div class="row"><div class="grow"><b>${esc(g.note)}</b><small>${P ? esc(kid(g.child).name) + ', ' : ''}${nice(g.day)}</small><small>${g.parts.map((x) => esc(x.jar) + ' ' + usd(x.amount)).join(', ')}${g.undone ? ' (reversed)' : ''}</small>${g.assistant ? `<small>Through ${esc(g.assistant)}</small>` : ''}${g.thanks.length ? `<small class="ty">${g.thanks.map((t) => (t.id === S.me.id ? 'You' : esc(t.name))).join(' and ')} said thanks</small>` : ''}</div><span class="amt">${sum > 0 ? '+' : ''}${usd(sum)}</span>${P && !g.reverses && !g.undone && g.kind !== 'import move' ? btn('undo', g.grp, 'Undo') : ''}${!P && !g.undone && !g.reverses ? replies(g, sum) : ''}</div>`;
 });
 
 // Screens
@@ -201,7 +204,7 @@ function draw() {
   } else if (tab === 'home') {
     sub = `<p>${usd(total(k))} altogether. Next allowance: ${usd(k.allowance)} on ${nice(k.next)}.</p>${jars(k)}`;
     m = `<div class="btns" style="margin-top:20px">${btn('ask', k.id, 'Ask to spend', 1)}${S.family.length ? btn('send', k.id, 'Send money') + btn('askfor', '', 'Ask for money') : ''}${btn('claim', k.id, 'Add money')}${btn('move', k.id, 'Move money')}${btn('newjar', k.id, 'Add a jar')}</div>${asked()}${hustles(k).length ? '<h2>Side hustles</h2><div>' + hustles(k).join('') + '</div>' : ''}<h2>Saving for</h2>${list(goals(k), 'No goals yet.')}<p class="btns" style="margin-top:8px">${btn('goal', k.id, 'Add a goal')}</p>`;
-    if (S.requests.length) m += '<h2>Waiting for a parent</h2><div>' + S.requests.map((a) => `<div class="row"><div class="grow"><b>${esc(a.note)}</b><small>${wants(a)}</small></div>${btn('cancelreq', a.id, 'Cancel')}</div>`).join('') + '</div>';
+    if (S.requests.length) m += '<h2>Waiting for a parent</h2><div>' + S.requests.map((a) => `<div class="row"><div class="grow"><b>${esc(a.note)}</b><small>${wants(a)}</small></div>${a.assistant ? '' : btn('cancelreq', a.id, 'Cancel')}</div>`).join('') + '</div>';
     if (S.answers.length) m += '<h2>Answers</h2><div>' + S.answers.map((a) => `<div class="row"><div class="grow"><b>${esc(a.note)}</b><small>${a.status === 'declined' ? 'Declined' : a.paid < a.amount ? `Approved ${usd(a.paid)} of ${usd(a.amount)}` : 'Approved ' + usd(a.paid)}, ${nice(a.answered)}</small>${a.reply ? `<small>“${esc(a.reply)}”</small>` : ''}</div></div>`).join('') + '</div>';
     if (k.bal.spend < 0) m = owes(k) + m;
     if (k.rate) m += `<p class="soft" style="margin-top:24px">Your savings jars earn ${k.rate}% on the 1st of each month.</p>`;
@@ -229,6 +232,11 @@ function draw() {
       m += `<h2>Family rules</h2><div class="row"><div class="grow"><b>Children paying each other or you</b><small>${S.freeSend ? `Up to ${usd(S.freeSend)} a day each without asking. More needs your OK.` : 'Every payment needs your OK.'}</small></div>${btn('free', '', 'Change')}</div><div class="row"><div class="grow"><b>Chore turns</b><small>The next child takes over every ${DAYS[S.weekDay]}.</small></div>${btn('weekday', '', 'Change')}</div>`;
       m += '<h2>Import history</h2>' + (S.kids.length ? `<p>Bring in balances and history from FamZoo, or any spreadsheet saved as CSV.</p><p class="btns" style="margin-top:12px">${btn('import', '', 'Import a file')}</p>` : '<p class="soft">Add your children first.</p>') + (S.imports.length ? '<div style="margin-top:10px">' + S.imports.map((x) => `<div class="row"><div class="grow"><b>${esc(x.file)}</b><small>${x.entries} ${x.entries === 1 ? 'entry' : 'entries'}, ${nice(x.day)}${x.undone ? ' (undone)' : ''}</small></div>${x.undone ? '' : btn('unimport', x.id, 'Undo')}</div>`).join('') + '</div>' : '');
       m += `<h2>Your records</h2><div><div class="row"><div class="grow"><b>Spreadsheet</b><small>Every entry for every child, for Excel or Google Sheets.</small></div>${btn('history', '', 'Download')}</div><div class="row"><div class="grow"><b>Full backup</b><small>Everything in the app, ready to restore. Keep it on another device.</small><small>Last downloaded: ${S.copies.saved ? nice(S.copies.saved) + ', ' + S.copies.saved.slice(0, 4) : 'never'}</small></div>${btn('backup', '', 'Download')}</div></div>`;
+      const h = S.assistants;
+      m += '<h2>AI assistants</h2><p>Connect Claude, Grok, Gemini, ChatGPT or another assistant, and ask it about the jars.</p>'
+        + (h.open ? `<div class="note"><p><b>Ready to connect for ${h.open} more ${h.open === 1 ? 'minute' : 'minutes'}.</b> In the assistant's settings, add a custom connector and paste this address:</p><p style="margin:8px 0"><code>${esc(h.address)}</code></p>${h.address.startsWith('https:') ? '' : "<p>Assistants on the web can't reach this address. They need one that starts with https and works away from home.</p>"}<p class="btns" style="margin-top:8px">${btn('copyaddress', '', 'Copy address', 1)}${btn('closebots', '', 'Stop')}</p></div>` : '')
+        + (h.list.length ? '<div style="margin-top:10px">' + h.list.map((b) => `<div class="row stack"><div class="grow"><b>${esc(b.name)}</b><small>${b.level === 'read' ? 'Read only' : b.free ? `Read and write, up to ${usd(b.free)} a day without your OK` : 'Read and write, with your OK'}</small><small>${b.kids.map((i) => kid(i)?.name).filter(Boolean).map(esc).join(', ') || 'No children'}</small><small>${b.site === 'this computer' ? 'A program on a computer' : b.site ? 'Connected to ' + esc(b.site) : 'Uses a key'}. Added by ${esc(b.by)} ${nice(b.day)}. ${b.used ? 'Last used ' + nice(b.used) : 'Not used yet'}.</small></div><div class="btns">${btn('editbot', b.id, 'Change')}${btn('endbot', b.id, 'Disconnect')}</div></div>`).join('') + '</div>' : '')
+        + (S.kids.length ? `<p class="btns" style="margin-top:14px">${h.open ? '' : btn('openbots', '', 'Connect an assistant')}${btn('newkey', '', 'Make a key')}</p>` : '<p class="soft" style="margin-top:10px">Add your children first.</p>');
       if (S.archived.length) m += '<h2>Archived</h2><div>' + S.archived.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b><small>${u.role === 'child' ? 'Child' : 'Parent'}, username: ${esc(u.username)}</small></div>${btn('restore', u.id, 'Restore')}</div>`).join('') + '</div>';
     }
     else m = `<h2>Your history</h2><p>A spreadsheet of everything in and out of your jars.</p><p class="btns" style="margin-top:12px">${btn('history', '', 'Download')}</p>`;
@@ -362,6 +370,17 @@ const A = {
   archparent(i) { open(`Archive ${S.parents.find((p) => p.id === +i).name}?`, '<p>They are signed out everywhere and can no longer sign in. You can restore them later.</p>', 'Archive', () => act('archiveParent', { id: +i }, 'Archived')); },
   restore: (i) => act('restore', { id: +i }, 'Restored'),
   newparent() { open('Add a parent', inp('name', 'First name', '', 'autocomplete="off"') + inp('username', 'Username', '', 'autocomplete="off" autocapitalize="none"') + secret('pw', 'Password, at least 10 characters', 'new-password'), 'Add parent', () => act('addParent', { name: val('name'), username: val('username'), password: $('f-pw').value }, 'Parent added')); },
+  async openbots() { await call('/api/assistants/open', {}); await load(); },
+  async closebots() { await call('/api/assistants/close', {}); await load(); },
+  async copyaddress() { await copy(S.assistants.address); },
+  editbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Change ${b.name}`, choices(S.kids, b) + secret('cur', 'Your password', 'current-password'), 'Save', async () => { await call('/api/assistants/change', { id: +i, ...picked(), password: $('f-cur').value }); await load(); say('Saved'); }); watchChoices(); },
+  endbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Disconnect ${b.name}?`, '<p>It stops working right away. What it already did stays in the history, and what it saw may stay in that company\'s chat history.</p>', 'Disconnect', async () => { await call('/api/assistants/end', { id: +i }); await load(); say('Disconnected'); }); },
+  newkey() {
+    open('Make a key', '<p>For tools that ask for a key, such as Claude Code, Grok Build or Antigravity. Anyone who has the key can use it, so treat it like a password.</p>' + choices(S.kids) + secret('cur', 'Your password', 'current-password'), 'Make key', async () => {
+      const { key } = await call('/api/assistants/key', { ...picked(), password: $('f-cur').value }); await load();
+      setTimeout(() => { open('Copy this key now', `<p>It won't be shown again. Send it as <b>Authorization: Bearer</b>, a space, then the key, to this address:</p><p style="margin-top:8px"><code>${esc(S.assistants.address)}</code></p>${inp('key', 'Key', key, 'readonly')}`, 'Copy key', () => copy(key)); });
+    }); watchChoices();
+  },
   history: () => download('/api/history'),
   backup() { open('Download a full backup', `<p>It holds your family's names, history and settings, and everyone's passwords in scrambled form. Anyone with the file can read your records, so keep it private.</p>${secret('cur', 'Your password', 'current-password')}`, 'Download', () => download('/api/backup', { password: $('f-cur').value })); },
   password() { open('Change password', secret('cur', 'Current password or PIN', 'current-password') + secret('pw', 'New password or PIN', 'new-password'), 'Change', async () => { await call('/api/password', { current: $('f-cur').value, password: $('f-pw').value }); say('Changed. Other devices were signed out.'); }); },

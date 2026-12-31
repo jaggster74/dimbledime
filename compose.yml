@@ -2,7 +2,7 @@ name: dimbledime
 services:
   dimbledime:
     build: .
-    image: dimbledime:0.9.0
+    image: dimbledime:0.10.0
     container_name: dimbledime
     restart: unless-stopped
     init: true

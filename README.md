@@ -16,6 +16,7 @@ It tracks money that parents hold. It never holds, moves or connects to real mon
 | [Use it with your family](docs/family-guide.md) | Adding kids, allowances and chores |
 | [Look after it](docs/care.md) | Backups, updates and fixing problems |
 | [Use it away from home](docs/anywhere.md) | Tailscale or Cloudflare, and installing on phones |
+| [Connect an AI assistant](docs/assistants.md) | Let Claude, Grok, Gemini or ChatGPT read the jars |
 | [Get help from an AI assistant](docs/use-ai.md) | What to say, and what never to share |
 | [How it works](docs/project.md) | Design decisions and ideas for later |
 | [Revision history](CHANGELOG.md) | What changed in each version |
@@ -59,6 +60,10 @@ If the address can be reached from the internet, put another sign-in in front of
 
 Each person signs in to Access first, then to the app. When the Access sign-in expires, the app reloads to show it again, or offers a **Sign in again** button if something is typed in. Don't exempt `/health` from Access, because the app uses it to notice this. Cloudflare can see the traffic that passes through its tunnel.
 
+### AI assistants
+
+A parent can connect assistants that speak the Model Context Protocol. The endpoint is `/mcp`, with OAuth 2.1 (PKCE and dynamic client registration) or a key as a bearer token. The addresses answer 404 until a parent turns this on. Behind an extra sign-in such as Cloudflare Access, six addresses have to be let through. See [Connect an AI assistant](docs/assistants.md#let-assistants-through-cloudflare).
+
 ## Backups
 
 Everything is in one SQLite file, `/data/dimbledime.db`. The app also writes a consistent copy to `/data/snapshots` once a day and keeps seven. Those are on the same disk, so keep one somewhere else too: a parent can choose **Settings > Full backup > Download**. That file leaves out signed-in devices, so everyone signs in again after a restore. **Settings > Spreadsheet** downloads the history as CSV.
@@ -92,7 +97,7 @@ This also clears a sign-in lock. A parent can do the same for a child by setting
 
 ## Privacy
 
-The app has no analytics and contacts no outside services. It stores first names or nicknames, usernames, hashed passwords and the ledger. Children can see only their own records, plus the first names of others in the family so they can pay them. Archiving someone hides their records but does not erase them, and a parent can restore them.
+The app has no analytics and contacts no outside services. If a parent connects an AI assistant, that assistant can read the records of the children they picked. It stores first names or nicknames, usernames, hashed passwords and the ledger. Children can see only their own records, plus the first names of others in the family so they can pay them. Archiving someone hides their records but does not erase them, and a parent can restore them.
 
 ## Not included yet
 

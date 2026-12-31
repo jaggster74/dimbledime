@@ -62,3 +62,4 @@ fieldset{border:0;margin:0;padding:0}legend{font-weight:700;padding:0}
 .one{width:112px;margin:16px auto 0;text-align:center}.one svg{display:block;width:100%;height:auto}.one .big{font-size:26px}.one .nm{display:none}
 .mid{text-align:center;margin-top:8px}.sum{text-align:right;flex:none}.sum small{display:block}
 .pick{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:22px}.pick button{padding:8px 4px}.pick button[aria-pressed=true]{background:var(--act);color:var(--onact)}
+code{font:600 15px/1.4 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}

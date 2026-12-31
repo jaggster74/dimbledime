@@ -6,6 +6,7 @@ import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { openDb, tx } from './db.js';
 import { Bank, Problem, SETS_PASSWORD, plus } from './bank.js';
 import { historyCsv, backupCopy } from './export.js';
+import { Assistants, OAuthError, describe, mcp } from './assistants.js';
 import { hashPassword, checkPassword, newSession, newToken, endSession, endAllSessions, sessionUser, clearGuard, addressOf, Guard, Gate, Rate } from './auth.js';
 
 const VERSION = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version;
@@ -29,7 +30,7 @@ function loadFiles(dir = PUBLIC, base = '/') {
 // files for hours whatever we ask, so this is what makes an update show up. Files that mention others go last.
 function stamp(files) {
   const tag = (b) => createHash('sha256').update(b).digest('hex').slice(0, 16);
-  for (const name of ['/import.js', '/style.css', '/app.js', '/manifest.webmanifest', '/index.html']) {
+  for (const name of ['/import.js', '/choices.js', '/style.css', '/app.js', '/connect.js', '/manifest.webmanifest', '/index.html', '/connect.html']) {
     const f = files.get(name);
     const text = f.body.toString().replace('content="__VERSION__"', `content="${VERSION}"`).replace(/(["'(])(\.?)(\/[\w./-]+\.(?:js|css|png|webmanifest|woff2))(?=["')])/g, (all, q, dot, path) => (files.has(path) && path !== '/sw.js' ? `${q}${dot}${path}?v=${files.get(path).tag.slice(1, 11)}` : all));
     f.body = Buffer.from(text); f.tag = `"${tag(f.body)}"`;
@@ -45,6 +46,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   mkdirSync(join(dataDir, 'snapshots'), { recursive: true });
   const db = openDb(join(dataDir, 'dimbledime.db'));
   const bank = new Bank(db, clock), guard = new Guard(db, () => bank.clock().getTime()), gate = new Gate(), strangersGate = new Gate(1, 10), setupRate = new Rate(10, 15 * 60_000), pwRates = new Map(), files = stamp(loadFiles()), streams = new Set();
+  const helpers = new Assistants(db, bank, log);
   const empty = () => !db.prepare('SELECT 1 FROM users LIMIT 1').get();
   // Whoever can read the server's log proves they own it, so nobody else on the network can claim a new install.
   const setupCode = empty() ? ownCode || randomBytes(5).toString('hex') : null;
@@ -89,14 +91,19 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   const secure = (req) => (site ? site.protocol === 'https:' : String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https');
   const setCookie = (req, res, v, age, name = 'dimbledime') => res.appendHeader('Set-Cookie', `${cookieName(req, name)}=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure(req) ? '; Secure' : ''}`);
   const send = (res, status, data) => { res.writeHead(status, { ...HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
+  const baseOf = (req) => site?.origin ?? `${secure(req) ? 'https' : 'http'}://${req.headers.host}`;
   const sendFile = (res, name, type, data) => { const b = Buffer.from(data); res.writeHead(200, { ...HEADERS, 'Content-Type': type, 'Content-Length': b.length, 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store' }); res.end(b); };
+  async function read(req, max = 16384) {
+    const parts = []; let n = 0;
+    for await (const c of req) { if ((n += c.length) > max) throw new Problem('Too much data.', 413); parts.push(c); }
+    return Buffer.concat(parts).toString();
+  }
   async function body(req, max = 16384) {
     if (!/^application\/json\b/.test(req.headers['content-type'] || '')) throw new Problem('Send JSON.', 415);
     const o = req.headers.origin;
     if (o) { let h; try { h = new URL(o).host; } catch {} if (!h || (h !== req.headers.host && h !== site?.host)) throw new Problem('Request came from another site.', 403); }
-    const parts = []; let n = 0;
-    for await (const c of req) { if ((n += c.length) > max) throw new Problem('Too much data.', 413); parts.push(c); }
-    let v; try { v = JSON.parse(Buffer.concat(parts).toString()); } catch { throw new Problem('Send JSON.'); }
+    const text = await read(req, max);
+    let v; try { v = JSON.parse(text); } catch { throw new Problem('Send JSON.'); }
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Problem('Send JSON.');
     return v;
   }
@@ -106,7 +113,8 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   const slow = async (fn, g = gate) => { const r = await g.run(fn); if (!r) busy(); return r.value; };
   // Someone already signed in types their password again. Both places that ask share one limit on tries.
   const ownTry = (me) => { if (!pwRates.has(me.id)) pwRates.set(me.id, new Rate(5, 15 * 60_000)); if (gate.full) busy(); locked(pwRates.get(me.id).ok() ? 0 : 15); };
-  const checkOwn = (me, pw) => checkPassword(String(pw ?? '').slice(0, 200), db.prepare('SELECT pass FROM users WHERE id = ?').get(me.id).pass);
+  // Only wrong ones count, so connecting several assistants in a row isn't stopped.
+  const checkOwn = async (me, pw) => { const right = await checkPassword(String(pw ?? '').slice(0, 200), db.prepare('SELECT pass FROM users WHERE id = ?').get(me.id).pass); if (right) pwRates.delete(me.id); return right; };
   // Starts a session and remembers this browser for this account. After a password change the browser
   // gets a new device cookie, so a copy of the old one is worthless.
   function signIn(req, res, user, trusted, fresh = false) {
@@ -117,7 +125,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
 
   async function api(req, res, url) {
     const token = cookie(req), me = sessionUser(db, token), route = `${req.method} ${url.pathname}`;
-    if (route === 'GET /api/state') return send(res, 200, me ? { ...bank.state(me, url.searchParams.get('limit')), ...(me.role === 'parent' && { copies: copies() }), version: VERSION } : { setup: empty() });
+    if (route === 'GET /api/state') return send(res, 200, me ? { ...bank.state(me, url.searchParams.get('limit')), ...(me.role === 'parent' && { copies: copies(), assistants: { ...helpers.state(), address: `${baseOf(req)}/mcp` } }), version: VERSION } : { setup: empty() });
     if (route === 'POST /api/setup') {
       const a = await body(req);
       if (!empty()) throw new Problem('This app is already set up.', 409);
@@ -185,6 +193,24 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
       changed();
       return sendFile(res, `dimbledime-${today}.db`, 'application/vnd.sqlite3', file);
     }
+    // Connecting and changing AI assistants. Parents only, and anything that gives access asks for the password again.
+    if (url.pathname.startsWith('/api/assistants/')) {
+      if (me.role !== 'parent') throw new Problem('Only a parent can do that.', 403);
+      if (route === 'GET /api/assistants/ask') { const x = helpers.asked(Object.fromEntries(url.searchParams), baseOf(req)); return send(res, 200, { name: x.name, known: x.known, here: x.here, site: x.site, kids: bank.state(me, 1).kids.map((k) => ({ id: k.id, name: k.name })), me: me.name }); }
+      const a = await body(req), gives = ['key', 'approve', 'change'].includes(url.pathname.slice(16)); let out = {};
+      if (gives) { ownTry(me); if (!(await slow(() => checkOwn(me, a.password)))) throw new Problem("That password isn't right.", 403); }
+      if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
+      if (route === 'POST /api/assistants/open') helpers.open();
+      else if (route === 'POST /api/assistants/close') helpers.close();
+      else if (route === 'POST /api/assistants/key') out = { key: helpers.key(me, a) };
+      else if (route === 'POST /api/assistants/change') helpers.change(a.id, a);
+      else if (route === 'POST /api/assistants/end') helpers.end(a.id);
+      else if (route === 'POST /api/assistants/approve') out = { to: helpers.approve(me, a.asked ?? {}, a, baseOf(req)) };
+      else if (route === 'POST /api/assistants/refuse') out = { to: helpers.refused(a.asked ?? {}, baseOf(req)) };
+      else throw new Problem('Not found.', 404);
+      changed();
+      return send(res, 200, { ok: true, ...out });
+    }
     if (route === 'POST /api/import') {
       if (me.role !== 'parent') throw new Problem('Only a parent can do that.', 403);
       const a = await body(req, 5_000_000), still = sessionUser(db, token);
@@ -210,11 +236,46 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
     throw new Problem('Not found.', 404);
   }
 
+  // The addresses AI assistants use. Until a parent connects one, they don't exist.
+  async function assistant(req, res, url) {
+    const base = baseOf(req), path = url.pathname.replace(/\/$/, ''), docs = describe(base), plain = (status, data, more = {}) => { res.writeHead(status, { ...HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...more }); res.end(req.method === 'HEAD' || data === undefined ? undefined : JSON.stringify(data)); };
+    if (!helpers.inUse) throw new Problem('Not found.', 404);
+    const get = req.method === 'GET' || req.method === 'HEAD';
+    if (path === '/mcp') {
+      const t = /^Bearer (\S+)$/i.exec(req.headers.authorization || '')?.[1] ?? req.headers['x-api-key'], bot = helpers.who(t);
+      if (!bot) return plain(401, { error: 'Sign in first.' }, { 'WWW-Authenticate': `Bearer ${t ? 'error="invalid_token", ' : ''}resource_metadata="${base}/.well-known/oauth-protected-resource/mcp", scope="read"` });
+      if (req.method !== 'POST') return plain(405, { error: 'Use POST.' }, { Allow: 'POST' });
+      if (!helpers.allowed(bot.id)) return plain(429, { error: 'Too many calls. Wait a minute.' }, { 'Retry-After': '60' });
+      if (!/^application\/json\b/.test(req.headers['content-type'] || '')) return plain(415, { error: 'Send JSON.' });
+      let m; const text = await read(req); try { m = JSON.parse(text); } catch { return plain(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Send JSON.' } }); }
+      const still = helpers.who(t); if (!still) return plain(401, { error: 'Sign in first.' }); // it may have been disconnected while the message arrived
+      if (bank.catchUp()) changed();
+      const out = mcp(helpers, still, m, req.headers, VERSION, changed);
+      return plain(out.status, out.body);
+    }
+    if (get && /^\/\.well-known\/oauth-protected-resource(\/mcp)?$/.test(path)) return plain(200, docs.resource);
+    if (get && /^\/\.well-known\/oauth-authorization-server(\/mcp)?$/.test(path)) return plain(200, docs.server);
+    if (get && path === '/oauth/authorize') { const f = files.get('/connect.html'); res.writeHead(200, { ...HEADERS, 'Content-Type': f.type, 'Cache-Control': 'no-store' }); return res.end(req.method === 'HEAD' ? undefined : f.body); }
+    if (req.method === 'POST' && ['/oauth/register', '/oauth/token'].includes(path)) {
+      try {
+        const text = await read(req);
+        if (path === '/oauth/register') { let a; try { a = JSON.parse(text); } catch {} if (!a || typeof a !== 'object') throw new OAuthError('invalid_client_metadata', 'Send JSON.'); return plain(201, helpers.register(a)); }
+        let basic; const h = /^Basic ([\w+/=]+)$/i.exec(req.headers.authorization || ''); if (h) { const s = Buffer.from(h[1], 'base64').toString(), i = s.indexOf(':'); try { basic = [decodeURIComponent(s.slice(0, i)), decodeURIComponent(s.slice(i + 1))]; } catch { throw new OAuthError('invalid_client', 'The sign-in could not be read.', 401); } }
+        const out = helpers.exchange(Object.fromEntries(new URLSearchParams(text)), basic, base); changed(); return plain(200, out);
+      } catch (e) { if (!(e instanceof OAuthError)) throw e; return plain(e.status, { error: e.code, error_description: e.message }); }
+    }
+    throw new Problem('Not found.', 404);
+  }
+
   const server = createServer({ connectionsCheckingInterval: 5_000 }, async (req, res) => {
     try {
       const url = new URL(req.url, 'http://x');
+      // Browsers send a tidy address. One that means something else once tidied, such as /mcp/../api, could slip past a
+      // proxy that lets a few addresses through without its sign-in.
+      if (req.url.split('?')[0] !== url.pathname) throw new Problem('Not found.', 404);
       if (url.pathname === '/health') { db.prepare('SELECT 1').get(); return send(res, 200, { ok: true }); }
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      if (/^\/(mcp|oauth|\.well-known)(\/|$)/.test(url.pathname)) return await assistant(req, res, url);
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new Problem('Not found.', 404);
       const f = files.get(url.pathname === '/' ? '/index.html' : url.pathname);
       if (!f) throw new Problem('Not found.', 404);
