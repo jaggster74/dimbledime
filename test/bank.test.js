@@ -1514,7 +1514,7 @@ test('the spreadsheet has every entry for a parent, only their own for a child, 
   const f = await family();
   await f.mom.act('add', { child: f.m, amount: 5000, jar: 'spend', note: '=HYPERLINK("http://x")' });
   await f.mom.act('spend', { child: f.m, amount: 5, jar: 'spend', note: 'Gum, "sour"' });
-  await f.mom.act('add', { child: f.l, amount: 1, jar: 'give', note: 'a;=1+1' });
+  await f.mom.act('add', { child: f.l, amount: 1, jar: 'give', note: 'a;=1+1;"=2' });
   await f.mom.act('move', { child: f.m, amount: 1000, from: 'spend', to: 'save' });
   await f.mom.act('add', { child: f.l, amount: 700, jar: 'spend', note: 'Leo only' });
   const undo = (await f.mom.state()).log.find((x) => x.note === 'Leo only').grp; await f.mom.act('undo', { grp: undo });
@@ -1524,7 +1524,7 @@ test('the spreadsheet has every entry for a parent, only their own for a child, 
   assert.equal(rows.length - 1, f.app.db.prepare('SELECT COUNT(*) n FROM ledger').get().n);
   assert.deepEqual(rows[1], ['2026-12-22', 'Maya', 'Spend', `'=HYPERLINK("http://x")`, '50.00', '50.00', 'Money in', 'Pat']);
   assert.deepEqual(rows[2].slice(3, 7), ['Gum, "sour"', '-0.05', '49.95', 'Spending']);
-  assert.ok(rows.some((r) => r[3] === "a;'=1+1"));
+  assert.ok(rows.some((r) => r[3] === `a;'=1+1;'"=2`));
   assert.deepEqual(rows.at(-1).slice(3, 7), ['Undo: Leo only', '-7.00', '0.00', 'Undo']);
   // A child sees only their own, and nobody signed out sees anything.
   const own = parseCsv(await (await (await files(f, 'leo', '993071'))('/api/history')).text());
@@ -1543,6 +1543,29 @@ test('another copy of the app can read the spreadsheet, with the same balances',
   assert.equal(bad.length, 0);
   for (const k of (await f.mom.state()).kids) for (const j of k.jars) { const a = accounts.find((x) => x.label === `${k.name} / ${j.name}`); assert.equal(a?.end ?? 0, k.bal[j.key]); assert.equal(a?.sum ?? 0, k.bal[j.key]); }
   await f.app.close();
+});
+
+test('children with the same name, and jars with a name used before, stay apart in the spreadsheet', async () => {
+  const f = await family(), add = (child, amount, jar) => f.mom.act('add', { child, amount, jar }); await f.mom.act('addChild', kid({ username: 'maya2', password: '552817' })); const other = (await f.mom.state()).kids[2].id;
+  await add(f.m, 500, 'spend'); await add(other, 700, 'spend'); await f.mom.act('archiveChild', { child: other });
+  const jarred = async (name, c) => { await f.mom.act('addJar', { child: f.l, name, kind: 'save', color: 'teal' }); const j = (await f.mom.state()).kids[1].jars.at(-1).key; await add(f.l, c, j); return j; };
+  const old = await jarred('Skates', 300); await f.mom.act('move', { child: f.l, amount: 300, from: old, to: 'spend' }); await f.mom.act('closeJar', { child: f.l, jar: old }); await jarred('skates', 400); await jarred('=x', 100); await jarred("'=x", 200);
+  const { accounts } = readEntries(readTable(parseCsv(await (await (await files(f, 'pat', 'long enough pw'))('/api/history')).text())));
+  assert.deepEqual(accounts.map((a) => [a.label, a.end, a.sum]).sort(), [['Leo / Skates', 0, 0], ['Leo / Spend', 300, 300], ['Leo / skates (2)', 400, 400], ["Leo / '=x", 100, 100], ["Leo / ''=x", 200, 200], ['Maya (maya2) / Spend', 700, 700], ['Maya / Spend', 500, 500]].sort());
+  await f.app.close();
+});
+
+test('the app starts, and even upgrades, with something in the way of the daily copies', async () => {
+  const f = await family(); await f.app.close(); rmSync(join(f.dir, 'snapshots'), { recursive: true }); writeFileSync(join(f.dir, 'snapshots'), 'in the way');
+  const t = await boot(f.dir), p = t.person(); assert.equal((await p.call('/api/login', { username: 'pat', password: 'long enough pw' })).status, 200); assert.equal((await p.state()).copies.late, true); await t.app.close();
+  const dir = mkdtempSync(join(tmpdir(), 'jar-')); openDb(join(dir, 'dimbledime.db'), 2).close(); writeFileSync(join(dir, 'snapshots'), 'in the way'); const u = await boot(dir); assert.ok(readdirSync(dir).some((x) => x.startsWith('before-upgrade-2'))); await u.app.close();
+});
+
+test('daily copies from earlier versions lose their sign-ins when the app starts', async () => {
+  const f = await family(), dir = join(f.dir, 'snapshots'), file = join(dir, 'dimbledime-2026-12-20.db'); await f.mom.act('add', { child: f.m, amount: 100, jar: 'spend' });
+  f.app.db.prepare('VACUUM INTO ?').run(file); const hash = f.app.db.prepare('SELECT token_hash h FROM sessions').get().h; assert.ok(readFileSync(file).includes(hash)); writeFileSync(join(dir, 'dimbledime-2026-12-19.db'), 'damaged'); await f.app.close();
+  const t = await boot(f.dir); assert.ok(!readFileSync(file).includes(hash)); const copy = openDb(file); assert.equal(copy.prepare('SELECT SUM(amount) s FROM ledger').get().s, 100); assert.equal(copy.prepare('SELECT COUNT(*) n FROM sessions').get().n, 0); copy.close();
+  assert.equal(readFileSync(join(dir, 'dimbledime-2026-12-19.db'), 'utf8'), 'damaged'); assert.ok(!readdirSync(dir).some((x) => x.endsWith('.tmp'))); assert.ok(t.app.db.prepare('SELECT COUNT(*) n FROM sessions').get().n > 0); await t.app.close(); // the live sign-ins stay
 });
 
 test('a downloaded backup needs a parent and their password, holds everything but sign-ins, and can be restored', async () => {
@@ -1725,7 +1748,7 @@ test('money an assistant records waits for a parent, except within the daily lim
   f.c.now = new Date('2026-12-23T12:00:00'); key = (await tokens(f, { grant_type: 'refresh_token', refresh_token: t.refresh_token, client_id: r.client_id })).access_token; assert.equal((await buy(10)).recorded, true);
   // The usual rules still hold.
   for (const v of [0, -5, 0.001, 1e9, '5', NaN, null]) assert.ok((await buy(v)).error, String(v)); assert.match((await buy(500)).error, /only has/); assert.ok((await buy(1, '')).error); assert.ok((await buy(1, 'x'.repeat(81))).error);
-  assert.match((await tool(f, key, 'record_spending', { child: 'Maya', amount: 1, description: 'x', approve: true })).error, /There is no "approve"/);
+  assert.match((await tool(f, key, 'record_spending', { child: 'Maya', amount: 1, description: 'x', approve: true })).error, /Only these details work here/);
   for (let i = 0; i < 12; i++) await buy(1); assert.match((await buy(1)).error, /already waiting/); assert.equal((await f.mom.state()).requests.length, 10);
   // Turning it back to read only takes effect at once.
   await set({ level: 'read' }); assert.match((await buy(1)).rpc.message, /read only/);
@@ -1787,7 +1810,10 @@ test('changing or resetting a password, or archiving a parent, ends what they co
   await f.mom.call('/api/assistants/open', {}); const r = await register(f), p = pkce(), code = new URL((await f.mom.call('/api/assistants/approve', { asked: { client_id: r.client_id, redirect_uri: CLAUDE, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256' }, name: 'C', level: 'read', kids: [f.m], password: PW })).to).searchParams.get('code');
   assert.equal((await f.mom.call('/api/password', { current: PW, password: 'a brand new pw' })).status, 200);
   assert.equal(await works(mine), false); assert.equal(await works(theirs), true); assert.equal((await f.mom.state()).assistants.open, 0); assert.equal((await tokens(f, { grant_type: 'authorization_code', code, code_verifier: p.v, client_id: r.client_id })).error, 'invalid_grant');
-  const again = await make(f.mom, 'a brand new pw'); execFileSync(process.execPath, ['src/reset-password.js', 'pat'], { env: { ...process.env, DATA_DIR: f.dir }, stdio: 'pipe' }); assert.equal(await works(again), false); assert.equal(await works(theirs), true);
+  const again = await make(f.mom, 'a brand new pw');
+  await f.mom.call('/api/assistants/open', {}); const late = new URL((await f.mom.call('/api/assistants/approve', { asked: { client_id: r.client_id, redirect_uri: CLAUDE, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256' }, name: 'C', level: 'read', kids: [f.m], password: 'a brand new pw' })).to).searchParams.get('code');
+  execFileSync(process.execPath, [join(import.meta.dirname, '../src/reset-password.js'), 'pat'], { env: { ...process.env, DATA_DIR: f.dir }, stdio: 'pipe' }); assert.equal(await works(again), false); assert.equal(await works(theirs), true);
+  assert.equal((await tokens(f, { grant_type: 'authorization_code', code: late, code_verifier: p.v, client_id: r.client_id })).error, 'invalid_grant'); // approved just before the reset
   const kim = f.person(); await sam.act('addParent', { name: 'Kim', username: 'kim', password: 'third long pw' }); await kim.call('/api/login', { username: 'kim', password: 'third long pw' });
   const id = (await kim.state()).parents.find((x) => x.name === 'Sam').id; await kim.act('archiveParent', { id }); await kim.act('restore', { id }); assert.notEqual(await works(theirs), true);
   await f.app.close();
@@ -1800,7 +1826,7 @@ test('disconnecting drops what is waiting, connecting again keeps it, and the da
   let q = (await f.mom.state()).requests; assert.equal(q.length, 2); await f.mom.call('/api/assistants/end', { id: (await f.mom.state()).assistants.list[0].id });
   assert.equal((await f.mom.state()).requests.length, 0); assert.equal((await f.mom.act('approveRequest', { id: q[0].id })).status, 409);
   const three = await connected(f, { ...w, name: 'Another name' }); assert.equal((await buy(three.t.access_token, 1)).waiting, true);
-  const key = async () => (await f.mom.call('/api/assistants/key', { ...w, name: 'Tool', password: PW })).key; assert.equal((await buy(await key(), 10)).recorded, true); assert.equal((await buy(await key(), 1)).waiting, true);
+  const key = async () => (await f.mom.call('/api/assistants/key', { ...w, name: 'Tool', password: PW })).key; assert.equal((await buy(await key(), 10)).recorded, true); await f.mom.call('/api/assistants/end', { id: (await f.mom.state()).assistants.list.find((x) => x.name === 'Tool').id }); assert.equal((await buy(await key(), 1)).waiting, true);
   // A code approved just before Disconnect can't be swapped for a new connection.
   const p = pkce(), code = new URL((await f.mom.call('/api/assistants/approve', { asked: { ...three.asked, code_challenge: p.c }, ...w, name: 'Late', password: PW })).to).searchParams.get('code'); await f.mom.call('/api/assistants/end', { id: (await f.mom.state()).assistants.list[0].id });
   assert.equal((await tokens(f, { grant_type: 'authorization_code', code, code_verifier: p.v, client_id: three.r.client_id, redirect_uri: CLAUDE })).error, 'invalid_grant');
@@ -1825,6 +1851,8 @@ test('a brother or sister who was not picked stays private, in payments, undos, 
 test('there is never more than one line of sign-ins, and a code used twice ends the connection', async () => {
   const f = await family(), { r, t, p, code } = await connected(f), renew = (x) => tokens(f, { grant_type: 'refresh_token', refresh_token: x, client_id: r.client_id }), ok = async (x) => (await talk(f, x, 'ping')).status === 200;
   const a = await renew(t.refresh_token), b = await renew(t.refresh_token); assert.equal(await ok(a.access_token), false); assert.equal((await renew(a.refresh_token)).error, 'invalid_grant'); assert.equal(await ok(b.access_token), true); assert.equal((await renew(b.refresh_token)).status, 200);
+  // The answer arrived and was used, then the old one turns up again within the minute: two parties, so it ends.
+  const x = await connected(f), swap = (y) => tokens(f, { grant_type: 'refresh_token', refresh_token: y, client_id: x.r.client_id }), y = await swap(x.t.refresh_token), z = await swap(y.refresh_token); assert.equal(z.status, 200); assert.equal((await swap(x.t.refresh_token)).error, 'invalid_grant'); assert.equal((await swap(z.refresh_token)).error, 'invalid_grant'); assert.equal(await ok(z.access_token), false);
   const c = await connected(f); assert.equal(await ok(c.t.access_token), true); assert.equal((await tokens(f, { grant_type: 'authorization_code', code: c.code, code_verifier: c.p.v, client_id: c.r.client_id, redirect_uri: CLAUDE })).error, 'invalid_grant'); assert.equal(await ok(c.t.access_token), false); assert.ok(code && p);
   await f.app.close();
 });
@@ -1839,6 +1867,46 @@ test('web pages on other sites are refused, and one address cannot use up everyo
   for (let i = 0; i < 10; i++) assert.equal(await reg('203.0.113.9'), 201); assert.equal(await reg('203.0.113.9'), 429); assert.equal(await reg('198.51.100.7'), 201); await t.app.close();
 });
 
+test('an assistant cannot find out whether a name belongs to a child it was not given', async () => {
+  const f = await family(); await f.mom.act('addJar', { child: f.m, name: "Leo's gift", kind: 'save', color: 'teal' });
+  const make = async (level) => (await f.mom.call('/api/assistants/key', { name: level, level, kids: [f.m], password: PW })).key, look = await make('read'), key = await make('write');
+  // Whatever it sends, a real name gets the same answer as a made-up one.
+  const alike = async (k, name, args) => { const say = async (x) => JSON.stringify(await tool(f, k, name, args(x))).replaceAll(x, '*'), a = await say('Leo'), b = await say('Zed'); assert.equal(a, b, name); };
+  await alike(look, 'money_history', (x) => ({ child: x })); await alike(look, 'money_history', (x) => ({ child: 'Maya', [x]: 1 })); await alike(look, 'family_overview', (x) => ({ [x]: 1 })); await alike(look, 'money_history', (x) => ({ child: 'Maya', from: x })); await alike(look, 'money_history', (x) => ({ child: 'Maya', jar: x }));
+  await alike(key, 'add_chore', (x) => ({ title: 'T', children: [x], pays: 1, how_often: 'once' })); await alike(key, 'record_spending', (x) => ({ child: 'Maya', amount: 1, description: x, jar: x }));
+  // A jar is found by what it's shown as, not by what it's really called.
+  assert.ok((await tool(f, look, 'money_history', { child: 'Maya', jar: "Leo's gift" })).error); assert.equal((await tool(f, look, 'money_history', { child: 'Maya', jar: "another child's gift" })).error, null);
+  // Its own words come back as it wrote them, before and after a parent approves or undoes, so they say nothing either.
+  for (const x of ['Leo', 'Zed']) { await tool(f, key, 'add_goal', { child: 'Maya', name: `For ${x}`, target: 5 }); await tool(f, key, 'add_chore', { title: `Help ${x}`, children: ['Maya'], pays: 1, how_often: 'every week' }); await tool(f, key, 'add_money', { child: 'Maya', amount: 1, description: `From ${x}` }); }
+  let o = JSON.stringify(await tool(f, key, 'family_overview')); for (const x of ['For', 'Help', 'From']) assert.ok(o.includes(`${x} Leo`) && o.includes(`${x} Zed`), x);
+  for (const r of (await f.mom.state()).requests) await f.mom.act('approveRequest', { id: r.id }); await f.mom.act('undo', { grp: (await f.mom.state()).log.find((x) => x.note === 'From Leo').grp });
+  const c = (await f.mom.state()).chores.find((x) => x.title === 'Help Leo'); await f.maya.act('finishChore', { id: c.id }); await f.mom.act('approveChore', { id: c.id });
+  const h = (await tool(f, key, 'money_history', { child: 'Maya' })).newest_first.map((x) => x.description); for (const x of ['From Leo', 'Undo: From Leo', 'Chore: Help Leo']) assert.ok(h.includes(x), x);
+  // Another assistant didn't write them, and a parent's own words are never shown just because the assistant made the chore first.
+  assert.ok(!/\bLeo\b/.test(JSON.stringify([await tool(f, look, 'family_overview'), await tool(f, look, 'money_history', { child: 'Maya' })])));
+  const p = (await f.mom.state()).plans.find((x) => x.title === 'Help Zed'); await f.mom.act('editChore', { ...p, title: "Leo's surprise" }); o = JSON.stringify(await tool(f, key, 'family_overview')); assert.ok(!o.includes("Leo's surprise") && o.includes("another child's surprise"));
+  await f.app.close();
+});
+
+test('jars that look the same to an assistant are never mixed up', async () => {
+  const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' })); for (const n of ["Leo's gift", "Ada's gift"]) await f.mom.act('addJar', { child: f.m, name: n, kind: 'save', color: 'teal' });
+  await f.mom.act('editJar', { child: f.m, jar: 'save', name: 'College', color: 'blue' }); await f.mom.act('addJar', { child: f.m, name: 'Save', kind: 'save', color: 'red' });
+  const key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'write', kids: [f.m], password: PW })).key, jars = (await tool(f, key, 'family_overview')).children[0].jars, real = (await f.mom.state()).kids[0].jars;
+  assert.equal(jars.filter((j) => j.name === "another child's gift").length, 2); assert.match((await tool(f, key, 'add_goal', { child: 'Maya', name: 'x', target: 5, jar: "another child's gift" })).error, /More than one jar.*id:jar5/); assert.equal((await f.mom.state()).goals.length, 0);
+  for (const [i, j] of jars.entries()) assert.equal(j.id, `id:${real[i].key}`); const second = jars.filter((j) => j.name === "another child's gift")[1]; await tool(f, key, 'add_goal', { child: 'Maya', name: 'Ball', target: 5, jar: second.id }); assert.equal((await f.mom.state()).goals[0].jar, second.id.slice(3)); assert.equal(real.find((j) => j.key === second.id.slice(3)).name, "Ada's gift");
+  // "Save" means the jar called Save now, not the one that used to be.
+  await tool(f, key, 'add_goal', { child: 'Maya', name: 'Bike', target: 5, jar: 'Save' }); assert.equal(real.find((j) => j.key === 'save').name, 'College'); assert.notEqual((await f.mom.state()).goals[1].jar, 'save');
+  await f.app.close();
+});
+
+test('two keys never share a name, and reconnecting works even with every place taken', async () => {
+  const f = await family(), make = (name, who = f.mom, password = PW) => who.call('/api/assistants/key', { name, level: 'read', kids: [f.m], password });
+  assert.equal((await make('Tool')).status, 200); assert.equal((await make(' tool ')).status, 409); assert.equal((await make('Other')).status, 200);
+  const id = (await f.mom.state()).assistants.list.find((x) => x.name === 'Other').id, rename = (name) => f.mom.call('/api/assistants/change', { id, name, level: 'read', kids: [f.m], password: PW }); assert.equal((await rename('TOOL')).status, 409); assert.equal((await rename('other')).status, 200);
+  await connected(f); for (let i = 0; i < 17; i++) assert.equal((await make('k' + i)).status, 200); assert.equal((await make('one more')).status, 409);
+  assert.equal((await connected(f)).t.status, 200); assert.equal((await f.mom.state()).assistants.list.length, 20); await f.app.close();
+});
+
 test('goals and chores an assistant adds carry its name through to the payment', async () => {
   const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'Helper', level: 'write', kids: [f.m], password: PW })).key;
   await tool(f, key, 'add_goal', { child: 'Maya', name: 'Skates', target: 60 }); await tool(f, key, 'add_chore', { title: 'Shovel', children: ['Maya'], pays: 5, how_often: 'once' });
@@ -1847,9 +1915,9 @@ test('goals and chores an assistant adds carry its name through to the payment',
 });
 
 test('a restored backup or daily copy has no assistant still connected', async () => {
-  const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'read', kids: [f.m], password: PW })).key; await connected(f);
+  const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'read', kids: [f.m], password: PW })).key; const w = (await f.mom.call('/api/assistants/key', { name: 'W', level: 'write', kids: [f.m], password: PW })).key; await tool(f, w, 'add_money', { child: 'Maya', amount: 500, description: 'x' }); await connected(f);
   const file = Buffer.from(await (await (await files(f, 'pat', PW))('/api/backup', { password: PW })).arrayBuffer()); assert.equal((await talk(f, key, 'ping')).status, 200);
   f.c.now = new Date('2026-12-23T00:01:00'); f.app.tick(); const daily = readFileSync(join(f.dir, 'snapshots', 'dimbledime-2026-12-23.db')); await f.app.close();
   for (const copy of [file, daily]) { const dir = mkdtempSync(join(tmpdir(), 'jar-')); writeFileSync(join(dir, 'dimbledime.db'), copy); const t = await boot(dir);
-  assert.equal((await fetch(t.base + '/mcp', { headers: { authorization: `Bearer ${key}` } })).status, 404); assert.equal(t.app.db.prepare('SELECT COUNT(*) n FROM assistant_tokens').get().n, 0); await t.app.close(); }
+  assert.equal((await fetch(t.base + '/mcp', { headers: { authorization: `Bearer ${key}` } })).status, 404); assert.equal(t.app.db.prepare('SELECT COUNT(*) n FROM assistant_tokens').get().n, 0); assert.equal(t.app.db.prepare("SELECT COUNT(*) n FROM requests WHERE status = 'waiting'").get().n, 0); await t.app.close(); }
 });

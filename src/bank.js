@@ -530,6 +530,7 @@ const ACTIONS = {
     if (a.seen !== now.seen) no(CHANGED, 409);
     const { v, kids } = chorePlan(b, a);
     if ([now.title, now.pay, now.cost, now.every, now.days, now.from, now.to, ...now.kids].join('\n') === [...v.slice(0, 7), ...kids].join('\n')) return; // nothing changed
+    if (v[0] !== c.title) b.run('UPDATE chores SET assistant = NULL WHERE id = ?', c.id); // the name is a parent's words now, not an assistant's
     // Only the name, pay or cost: the rotation and whose turn it is stay exactly as they are.
     if ([now.every, now.days, now.from, now.to, ...now.kids].join() === [...v.slice(3, 7), ...kids].join()) {
       b.run('UPDATE chores SET title = ?, pay = ?, cost = ? WHERE id = ?', ...v.slice(0, 3), c.id);

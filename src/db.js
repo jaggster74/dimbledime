@@ -1,5 +1,5 @@
 // Database schema and migrations. Uses the SQLite built into Node, so there are no packages to install.
-import { existsSync, rmSync } from 'node:fs';
+import { renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -316,11 +316,23 @@ export function cleanCopy(db, file) {
     try {
       copy.exec('PRAGMA journal_mode = DELETE');
       for (const t of ['sessions', 'devices', 'lockouts', 'assistant_tokens', 'assistant_clients']) if (has(t)) copy.exec(`DELETE FROM ${t}`);
-      if (has('assistants')) copy.exec('UPDATE assistants SET active = 0, client = NULL');
+      if (has('assistants')) copy.exec("UPDATE assistants SET active = 0, client = NULL; UPDATE requests SET status = 'cancelled' WHERE status = 'waiting' AND assistant IS NOT NULL");
       copy.exec('VACUUM'); // so nothing is left in the file's unused space
       if (copy.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') throw new Error('The copy is damaged.');
     } finally { copy.close(); }
   } catch (e) { clear(); throw e; }
+}
+
+// Copies made by earlier versions still held sign-ins. This cleans one in place, or leaves it as it was if that fails.
+export function cleanOldCopy(file) {
+  const old = new DatabaseSync(file, { readOnly: true });
+  try {
+    const has = (t) => old.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) && old.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get();
+    if (!['sessions', 'devices', 'assistant_tokens', 'assistant_clients'].some(has)) return false;
+    cleanCopy(old, `${file}.tmp`);
+  } finally { old.close(); }
+  renameSync(`${file}.tmp`, file);
+  return true;
 }
 
 // "target" is only for tests that need a database from an older version.
@@ -331,7 +343,7 @@ export function openDb(path, target = MIGRATIONS.length) {
   if (have > MIGRATIONS.length) throw new Error(`This database is from a newer version of the app (schema ${have}). Upgrade the app or restore an older backup.`);
   if (have && have < target) {
     // Keep a copy from before the upgrade, so going back to the older version is possible.
-    const beside = join(dirname(path), 'snapshots'), copy = join(existsSync(beside) ? beside : dirname(path), `before-upgrade-${have}-to-${target}.db`);
+    const beside = join(dirname(path), 'snapshots'), copy = join(statSync(beside, { throwIfNoEntry: false })?.isDirectory() ? beside : dirname(path), `before-upgrade-${have}-to-${target}.db`);
     cleanCopy(db, copy);
   }
   // All steps or none, so a failure leaves the older version's database as it was.

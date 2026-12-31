@@ -11,7 +11,7 @@ You choose one of these each time you connect one, along with which children it 
 | | Read only | Read and write |
 | --- | --- | --- |
 | See balances, chores, goals and history | Yes | Yes |
-| Record spending or add money | No | Yes, but it waits for your OK beyond a daily limit you set. The limit starts at $0. |
+| Record spending or add money | No | Yes, but it waits for your OK beyond a daily limit you set. The limit starts at $0, and each assistant and key has its own. |
 | Move money between one child's own jars | No | Yes |
 | Add a goal or a chore | No | Yes. A chore pays only after you approve the finished work. |
 | Mark a chore done | No | Yes, but it always waits for your OK |
@@ -66,7 +66,7 @@ Treat a key like a password. Never paste it into a chat, and make a separate one
 
 ## Change or disconnect one
 
-In **Settings**, choose **Change** or **Disconnect** beside it. Disconnecting works right away, and drops anything it asked for that's still waiting. It doesn't erase what the assistant already saw.
+In **Settings**, choose **Change** or **Disconnect** beside it. Disconnecting works right away, and drops anything it asked for that's still waiting. Restoring a backup drops those too. Disconnecting doesn't erase what the assistant already saw.
 
 Assistants also stop when:
 
