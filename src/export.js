@@ -7,7 +7,8 @@ import { cleanCopy } from './db.js';
 const TYPES = { allowance: 'Allowance', interest: 'Interest', debt: 'Interest owed', add: 'Money in', spend: 'Spending', move: 'Move', send: 'Payment', chore: 'Chore', missed: 'Missed chore', import: 'Imported', 'import move': 'Imported move', old: 'Earlier entry' };
 const HEAD = ['Date', 'Child', 'Jar', 'Description', 'Amount', 'Balance', 'Type', 'Entered by'];
 // Spreadsheets run a cell that starts like a formula, and children type some of these. An apostrophe makes it plain text.
-const words = (v) => `"${String(v).replace(/^(?=\s*[=+\-@＝＋－＠])/, "'").replaceAll('"', '""')}"`;
+// Some set-ups split cells at semicolons, tabs or line breaks even inside quotes, so what follows one is treated the same.
+const words = (v) => `"${String(v).replace(/(^|[;\t\r\n|])(?=\s*[=+\-@＝＋－＠])/g, "$1'").replaceAll('"', '""')}"`;
 const money = (c) => (c < 0 ? '-' : '') + Math.floor(Math.abs(c) / 100) + '.' + String(Math.abs(c) % 100).padStart(2, '0');
 
 // Every entry in date order, with that jar's balance after it. A parent gets every child, archived ones too.

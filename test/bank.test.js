@@ -1513,6 +1513,7 @@ test('the spreadsheet has every entry for a parent, only their own for a child, 
   const f = await family();
   await f.mom.act('add', { child: f.m, amount: 5000, jar: 'spend', note: '=HYPERLINK("http://x")' });
   await f.mom.act('spend', { child: f.m, amount: 5, jar: 'spend', note: 'Gum, "sour"' });
+  await f.mom.act('add', { child: f.l, amount: 1, jar: 'give', note: 'a;=1+1' });
   await f.mom.act('move', { child: f.m, amount: 1000, from: 'spend', to: 'save' });
   await f.mom.act('add', { child: f.l, amount: 700, jar: 'spend', note: 'Leo only' });
   const undo = (await f.mom.state()).log.find((x) => x.note === 'Leo only').grp; await f.mom.act('undo', { grp: undo });
@@ -1522,10 +1523,11 @@ test('the spreadsheet has every entry for a parent, only their own for a child, 
   assert.equal(rows.length - 1, f.app.db.prepare('SELECT COUNT(*) n FROM ledger').get().n);
   assert.deepEqual(rows[1], ['2026-12-22', 'Maya', 'Spend', `'=HYPERLINK("http://x")`, '50.00', '50.00', 'Money in', 'Pat']);
   assert.deepEqual(rows[2].slice(3, 7), ['Gum, "sour"', '-0.05', '49.95', 'Spending']);
+  assert.ok(rows.some((r) => r[3] === "a;'=1+1"));
   assert.deepEqual(rows.at(-1).slice(3, 7), ['Undo: Leo only', '-7.00', '0.00', 'Undo']);
   // A child sees only their own, and nobody signed out sees anything.
   const own = parseCsv(await (await (await files(f, 'leo', '993071'))('/api/history')).text());
-  assert.ok(own.length === 3 && own.slice(1).every((x) => x[1] === 'Leo'));
+  assert.ok(own.length === 4 && own.slice(1).every((x) => x[1] === 'Leo'));
   assert.equal((await fetch(f.base + '/api/history')).status, 401);
   // An archived child's history is still the family's.
   await f.mom.act('archiveChild', { child: f.m }); assert.equal(parseCsv(await (await mom('/api/history')).text()).length, rows.length);
