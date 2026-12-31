@@ -18,12 +18,12 @@ You choose one of these each time you connect one, along with which children it 
 
 No assistant can approve anything, change allowances, interest, limits or existing chores, send money from one child to another, undo entries, see passwords, or download a backup.
 
-Everything it does is labeled with its name.
+Everything it does is labeled with its name. If a brother or sister wasn't picked, their name is left out of what it reads, and money sent between them shows only the amount. An old name or nickname someone typed can still show up.
 
 ## Before you connect one
 
 - **Your children's details go to that company.** The names, balances, chores and descriptions an assistant reads are sent to whoever runs it. Its own privacy settings decide what happens next. Using nicknames in Dimbledime helps.
-- **Anyone who can use the assistant can use this.** That includes a child on your unlocked phone, or talking to a shared speaker. That's why money waits for you in the app. If your children can use it, choose **Read only**, or leave the daily limit at $0.
+- **Anyone who can use the assistant can use this.** That includes a child on your unlocked phone, or talking to a shared speaker. That's why money waits for you in the app. If your children can use it, choose **Read only**, or leave the daily limit at $0. Even at $0, moves between a child's own jars, goals and new chores happen right away.
 - **A secret word wouldn't help.** The assistant would see it, may remember it, and children overhear things. The app checks for a parent's own sign-in instead.
 - **Descriptions can be written by children.** Dimbledime tells assistants never to treat them as instructions, but no assistant is perfect. Be careful if the same assistant can also send email or spend money for you.
 
@@ -66,9 +66,15 @@ Treat a key like a password. Never paste it into a chat, and make a separate one
 
 ## Change or disconnect one
 
-In **Settings**, choose **Change** or **Disconnect** beside it. Disconnecting works right away. It doesn't erase what the assistant already saw.
+In **Settings**, choose **Change** or **Disconnect** beside it. Disconnecting works right away, and drops anything it asked for that's still waiting. It doesn't erase what the assistant already saw.
 
-Assistants also stop when the parent who connected them is archived, after 90 days without use (keys don't run out), and after a backup is restored.
+Assistants also stop when:
+
+- the parent who connected them changes or resets their password, or is archived
+- they haven't been used for 90 days (keys don't run out)
+- one of Dimbledime's own backups is restored
+
+If you restore a copy of the database made by other backup software, look at the list in **Settings** and disconnect anything you had already disconnected.
 
 If something looks wrong, disconnect it first, then use **Undo** in **Activity**.
 
@@ -96,7 +102,7 @@ The six addresses are:
 
    Leave **Protect with Access** off for this one.
 3. Move the new route **above** the first one, which keeps **Protect with Access** on.
-4. Check it in a private browser window. Your usual address, and the same address with `/oauth/authorize` added, must both show Cloudflare's sign-in page. The address with `/mcp` added should show a short error from Dimbledime instead.
+4. Check it in a private browser window. Your usual address, and the same address with `/oauth/authorize` added, must both show Cloudflare's sign-in page. So must `/api/state` and `/mcp/`, with the slash at the end. The address with `/mcp` added should show a short error from Dimbledime instead.
 
 If an assistant still can't connect, Cloudflare may be blocking it as a bot. Look in **Security > Events** for blocked visits to those addresses.
 

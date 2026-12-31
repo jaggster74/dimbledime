@@ -293,15 +293,35 @@ const MIGRATIONS = [
     assistant INTEGER NOT NULL REFERENCES assistants(id),
     use TEXT NOT NULL CHECK (use IN ('key','access','refresh')),
     expires INTEGER,
-    spent INTEGER -- when a refresh token was swapped for a new one
+    spent INTEGER, -- when a refresh token was swapped for a new one
+    swapped_from TEXT -- the refresh token this one came from
   );
   CREATE TABLE assistant_clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, uris TEXT NOT NULL, secret_hash TEXT, at INTEGER NOT NULL);
   ALTER TABLE ledger ADD COLUMN assistant INTEGER REFERENCES assistants(id);
   ALTER TABLE requests ADD COLUMN assistant INTEGER REFERENCES assistants(id);
   ALTER TABLE turns ADD COLUMN assistant INTEGER REFERENCES assistants(id);
   ALTER TABLE chores ADD COLUMN assistant INTEGER REFERENCES assistants(id); -- who added it
+  ALTER TABLE goals ADD COLUMN assistant INTEGER REFERENCES assistants(id);
   `,
 ];
+
+// Writes a complete, checked copy that can be restored. It leaves out who is signed in where, and every assistant's
+// sign-in, so restoring one never brings back access that was ended since. Works on a database from any version.
+export function cleanCopy(db, file) {
+  const clear = () => { for (const end of ['', '-journal', '-wal', '-shm']) rmSync(file + end, { force: true }); };
+  clear();
+  try {
+    db.prepare('VACUUM INTO ?').run(file);
+    const copy = new DatabaseSync(file), has = (t) => copy.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
+    try {
+      copy.exec('PRAGMA journal_mode = DELETE');
+      for (const t of ['sessions', 'devices', 'lockouts', 'assistant_tokens', 'assistant_clients']) if (has(t)) copy.exec(`DELETE FROM ${t}`);
+      if (has('assistants')) copy.exec('UPDATE assistants SET active = 0, client = NULL');
+      copy.exec('VACUUM'); // so nothing is left in the file's unused space
+      if (copy.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') throw new Error('The copy is damaged.');
+    } finally { copy.close(); }
+  } catch (e) { clear(); throw e; }
+}
 
 // "target" is only for tests that need a database from an older version.
 export function openDb(path, target = MIGRATIONS.length) {
@@ -312,8 +332,7 @@ export function openDb(path, target = MIGRATIONS.length) {
   if (have && have < target) {
     // Keep a copy from before the upgrade, so going back to the older version is possible.
     const beside = join(dirname(path), 'snapshots'), copy = join(existsSync(beside) ? beside : dirname(path), `before-upgrade-${have}-to-${target}.db`);
-    rmSync(copy, { force: true });
-    db.prepare('VACUUM INTO ?').run(copy);
+    cleanCopy(db, copy);
   }
   // All steps or none, so a failure leaves the older version's database as it was.
   if (have < target) tx(db, () => { for (let v = have; v < target; v++) db.exec(MIGRATIONS[v]); db.exec(`PRAGMA user_version = ${target}`); });

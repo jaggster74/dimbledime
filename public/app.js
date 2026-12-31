@@ -50,7 +50,7 @@ async function copy(t) { try { await navigator.clipboard.writeText(t); say('Copi
 async function download(path, data) {
   const { name, blob } = await call(path, data, true), a = document.createElement('a'), at = URL.createObjectURL(blob);
   a.href = at; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(at), 60_000);
-  say(`Saved as ${name}`);
+  say(`Downloaded ${name}`);
 }
 const typing = () => [...document.querySelectorAll('#gate input')].some((i) => i.value);
 let turn = 0;
@@ -126,7 +126,7 @@ const dips = (a) => {
 };
 const goals = (k) => S.goals.filter((g) => g.child === k.id).map((g) => {
   const have = Math.max(0, k.bal[g.jar]), p = Math.min(100, Math.floor(have / g.target * 100));
-  return `<div class="row"><div class="grow"><div class="top"><h3>${esc(g.name)}</h3><span class="amt">${p}%</span></div><div class="bar"><i style="width:${p}%"></i></div><small>${have >= g.target ? 'Enough saved for ' + usd(g.target) : usd(g.target - have) + ' to go of ' + usd(g.target)}${k.jars.length > 3 ? ' in ' + jname(k, g.jar) : ''}</small></div>${btn('delgoal', g.id, 'Remove')}</div>`;
+  return `<div class="row"><div class="grow"><div class="top"><h3>${esc(g.name)}</h3><span class="amt">${p}%</span></div>${g.assistant ? `<small>Added by ${esc(g.assistant)}</small>` : ''}<div class="bar"><i style="width:${p}%"></i></div><small>${have >= g.target ? 'Enough saved for ' + usd(g.target) : usd(g.target - have) + ' to go of ' + usd(g.target)}${k.jars.length > 3 ? ' in ' + jname(k, g.jar) : ''}</small></div>${btn('delgoal', g.id, 'Remove')}</div>`;
 });
 // One jar's own page: what went in, what went out, and the balance after each.
 let J = null;
@@ -160,7 +160,7 @@ function chore(c, P, who) {
   const by = { once: '', need: 'when it\'s needed', days: 'today', week: 'by ' + upto(c.ends), month: 'by ' + upto(c.ends) }[c.more && c.every !== 'once' ? 'week' : c.every];
   const st = { todo: by || (P ? 'to do' : 'ready to do'), waiting: 'waiting for approval' + (c.assistant ? `, marked done by ${esc(c.assistant)}` : ''), late: 'not done ' + (c.every === 'days' ? 'on ' + nice(c.day) : c.every === 'month' ? 'in ' + MONTHS[+c.day.slice(5, 7) - 1] : 'the week of ' + nice(c.day)), done: (c.missed ? 'missed' : 'done') + (c.next && c.mine ? ', back ' + nice(c.next) : '') }[c.status];
   const x = c.status === 'waiting' && P ? btn('approve', c.id, 'Approve', 1) + btn('redo', c.id, 'Not yet') : c.status === 'todo' && !P ? btn('finish', c.id, 'Done', 1) : c.status === 'todo' ? btn('miss', c.id, 'Missed') : c.status === 'late' && P ? btn('miss', c.id, 'Decide', 1) + btn('forgive', c.id, 'Let it go') : '';
-  return `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>${P && who ? esc(kid(c.child).name) + ', ' : ''}${P && who ? money(c).replace('No', 'no') : money(c)}, ${st}</small>${c.cost && c.status !== 'done' ? `<small>Costs ${usd(c.cost)} if missed</small>` : ''}</div>${x ? `<div class="btns">${x}</div>` : ''}</div>`;
+  return `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>${P && who ? esc(kid(c.child).name) + ', ' : ''}${P && who ? money(c).replace('No', 'no') : money(c)}, ${st}</small>${c.cost && c.status !== 'done' ? `<small>Costs ${usd(c.cost)} if missed</small>` : ''}${P && c.added ? `<small>Chore added by ${esc(c.added)}</small>` : ''}</div>${x ? `<div class="btns">${x}</div>` : ''}</div>`;
 }
 const dayList = (n) => (n === 127 ? 'Every day' : n === 62 ? 'Monday to Friday' : n === 65 ? 'Weekends' : DAYS.filter((d, i) => n & (1 << i)).map((d) => d + 's').join(', '));
 // A whole chore plan, for parents.
@@ -198,7 +198,7 @@ function draw() {
   if (tab === 'home' && P) {
     const waiting = S.chores.filter((c) => c.status === 'waiting'), w = waiting.length + S.requests.length, all = S.kids.reduce((a, x) => a + total(x), 0);
     sub = `<p>${S.kids.length ? `${all < 0 ? `The kids owe you <b>${usd(-all)}</b>` : `You owe the kids <b>${usd(all)}</b>`} in total. ${w ? w + ' waiting for you.' : 'Nothing is waiting for you.'}` : 'Add a child to open their jars.'}</p>`;
-    if (S.copies.late) m += `<p class="note" style="margin-top:20px"><b>The daily copy of your records isn't working.</b> ${S.copies.last ? `The last one was made ${nice(S.copies.last)}.` : 'None has been made yet.'} The computer Dimbledime runs on may be out of space. Download a full backup in <b>Settings</b>, then see "Look after it" in the guides.</p>`;
+    if (S.copies.late) m += `<p class="note" style="margin-top:20px"><b>The daily copy of your records isn't working.</b> ${S.copies.last ? `The last one was made ${nice(S.copies.last)}.` : 'Dimbledime can\'t find one.'} The computer Dimbledime runs on may be out of space. Download a full backup in <b>Settings</b>, then see "Look after it" in the guides.</p>`;
     if (w) m += '<h2>Needs your OK</h2><div>' + S.requests.map((a) => `<div class="row stack"><div class="grow"><b>${esc(a.note)}</b><small>${wants(a, 1)}</small>${dips(a)}</div><div class="btns">${btn('yes', a.id, 'Approve', 1)}${btn('part', a.id, 'Change')}${btn('no', a.id, 'Decline')}</div></div>`).join('') + waiting.map((c) => chore(c, 1)).join('') + '</div>';
     m += asked() + '<h2>Kids</h2>' + S.kids.map((k) => `<section class="kid"><div class="top"><h3>${esc(k.name)}</h3><small>${usd(k.allowance)} on ${nice(k.next)}</small></div>${jars(k)}${k.bal.spend < 0 ? `<div style="margin-bottom:14px">${owes(k, 1)}</div>` : ''}<div class="btns">${btn('add', k.id, 'Add money', 1)}${btn('spent', k.id, 'Record spending')}${btn('move', k.id, 'Move')}${S.kids.length > 1 ? btn('transfer', k.id, 'Send to…') : ''}${btn('newjar', k.id, 'Add a jar')}</div>${hustles(k).length ? '<div class="hus">' + hustles(k).join('') + '</div>' : ''}</section>`).join('') + (S.kids.length ? '<small>One coin is up to $2. A full jar holds $80 or more. Tap a jar to see what went in and out.</small>' : btn('newkid', '', 'Add a child', 1)) + (S.kids.length ? `<p class="btns" style="margin-top:14px">${btn('askfor', '', 'Ask a child for money')}</p>` : '');
   } else if (tab === 'home') {
@@ -374,7 +374,7 @@ const A = {
   async closebots() { await call('/api/assistants/close', {}); await load(); },
   async copyaddress() { await copy(S.assistants.address); },
   editbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Change ${b.name}`, choices(S.kids, b) + secret('cur', 'Your password', 'current-password'), 'Save', async () => { await call('/api/assistants/change', { id: +i, ...picked(), password: $('f-cur').value }); await load(); say('Saved'); }); watchChoices(); },
-  endbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Disconnect ${b.name}?`, '<p>It stops working right away. What it already did stays in the history, and what it saw may stay in that company\'s chat history.</p>', 'Disconnect', async () => { await call('/api/assistants/end', { id: +i }); await load(); say('Disconnected'); }); },
+  endbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Disconnect ${b.name}?`, '<p>It stops working right away, and anything it asked for that is still waiting is dropped. Chores it marked done still wait for you. What it already did stays in the history, and what it saw may stay in that company\'s chat history.</p>', 'Disconnect', async () => { await call('/api/assistants/end', { id: +i }); await load(); say('Disconnected'); }); },
   newkey() {
     open('Make a key', '<p>For tools that ask for a key, such as Claude Code, Grok Build or Antigravity. Anyone who has the key can use it, so treat it like a password.</p>' + choices(S.kids) + secret('cur', 'Your password', 'current-password'), 'Make key', async () => {
       const { key } = await call('/api/assistants/key', { ...picked(), password: $('f-cur').value }); await load();
@@ -382,8 +382,8 @@ const A = {
     }); watchChoices();
   },
   history: () => download('/api/history'),
-  backup() { open('Download a full backup', `<p>It holds your family's names, history and settings, and everyone's passwords in scrambled form. Anyone with the file can read your records, so keep it private.</p>${secret('cur', 'Your password', 'current-password')}`, 'Download', () => download('/api/backup', { password: $('f-cur').value })); },
-  password() { open('Change password', secret('cur', 'Current password or PIN', 'current-password') + secret('pw', 'New password or PIN', 'new-password'), 'Change', async () => { await call('/api/password', { current: $('f-cur').value, password: $('f-pw').value }); say('Changed. Other devices were signed out.'); }); },
+  backup() { open('Download a full backup', `<p>It holds your family's names, history and settings, and everyone's passwords in scrambled form. Anyone with the file can read your records, so keep it private.</p>${secret('cur', 'Your password', 'current-password')}`, 'Download', async () => { await download('/api/backup', { password: $('f-cur').value }); await call('/api/backup/received', {}).catch(() => {}); }); },
+  password() { open('Change password', secret('cur', 'Current password or PIN', 'current-password') + secret('pw', 'New password or PIN', 'new-password') + (S.assistants?.list.some((b) => b.mine) ? '<p class="soft" style="margin-top:10px">This also disconnects the AI assistants you connected.</p>' : ''), 'Change', async () => { await call('/api/password', { current: $('f-cur').value, password: $('f-pw').value }); say('Changed. Other devices were signed out.'); }); },
   async logout() { await call('/api/logout', {}); await load(); },
 };
 // Importing: pick a file, match accounts to children and jars, check the result, then save.

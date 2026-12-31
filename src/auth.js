@@ -30,6 +30,14 @@ export const sessionUser = (db, token) => token
   ? db.prepare('SELECT u.id, u.role, u.name, u.username FROM sessions s JOIN users u ON u.id = s.user WHERE s.token_hash = ? AND s.expires > ? AND u.active = 1').get(sha(token), Date.now())
   : undefined;
 
+// Ends every assistant a parent connected, or one of them. Whatever it asked for and nobody has answered is dropped.
+export function endAssistants(db, { user = null, id = null }) {
+  for (const a of db.prepare('SELECT id FROM assistants WHERE active = 1 AND (id = ? OR by_user = ?)').all(id, user)) {
+    db.prepare('UPDATE assistants SET active = 0 WHERE id = ?').run(a.id); db.prepare('DELETE FROM assistant_tokens WHERE assistant = ?').run(a.id);
+    db.prepare("UPDATE requests SET status = 'cancelled' WHERE assistant = ? AND status = 'waiting'").run(a.id);
+  }
+}
+
 export const newToken = () => randomBytes(32).toString('base64url');
 
 const MIN = 60_000, STEPS = [15 * MIN, 60 * MIN, 240 * MIN, 1440 * MIN], WEEK = 7 * 1440 * MIN;

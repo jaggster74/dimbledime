@@ -7,7 +7,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { tx } from './db.js';
 import { Problem, plus } from './bank.js';
-import { Rate } from './auth.js';
+import { Rate, RatePerAddress, endAssistants } from './auth.js';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const OPEN = 15 * MIN, CODE = 2 * MIN, ACCESS = HOUR, REFRESH = 90 * DAY, GRACE = MIN;
@@ -37,7 +37,7 @@ export class OAuthError extends Error { constructor(code, text, status = 400) { 
 const bad = (code, text, status) => { throw new OAuthError(code, text, status); };
 
 export class Assistants {
-  #open = 0; #codes = new Map(); #calls = new Map(); #register = new Rate(20, OPEN);
+  #open = 0; #codes = new Map(); #calls = new Map(); #register = null;
   constructor(db, bank, log = () => {}) { this.db = db; this.bank = bank; this.log = log; }
   now() { return this.bank.clock().getTime(); }
   one(sql, ...a) { return this.db.prepare(sql).get(...a); }
@@ -46,17 +46,17 @@ export class Assistants {
 
   // New assistants can connect only for a few minutes after a parent asks for it, so a link in a message can't lead
   // anyone to the approval page at some other time.
-  open() { this.#open = this.now() + OPEN; return this.#open; }
+  open() { this.#open = this.now() + OPEN; this.#register = { each: new RatePerAddress(10, OPEN, () => this.now()), all: new Rate(300, OPEN, () => this.now()) }; return this.#open; }
   close() { this.#open = 0; this.#codes.clear(); }
   get isOpen() { return this.#open > this.now(); }
   // With nothing connected and nobody connecting, the addresses used by assistants don't exist.
   get inUse() { return this.isOpen || !!this.one('SELECT 1 FROM assistants WHERE active = 1 LIMIT 1'); }
 
-  list() {
-    return this.all('SELECT a.id, a.name, a.level, a.free, a.site, a.day, a.used, u.name AS by FROM assistants a JOIN users u ON u.id = a.by_user WHERE a.active = 1 AND u.active = 1 ORDER BY a.id')
-      .map((a) => ({ ...a, kids: this.all('SELECT child FROM assistant_kids WHERE assistant = ? ORDER BY child', a.id).map((x) => x.child) }));
+  list(me) {
+    return this.all('SELECT a.id, a.name, a.level, a.free, a.site, a.day, a.used, a.by_user, u.name AS by FROM assistants a JOIN users u ON u.id = a.by_user WHERE a.active = 1 AND u.active = 1 ORDER BY a.id')
+      .map(({ by_user, ...a }) => ({ ...a, mine: by_user === me?.id, kids: this.all('SELECT child FROM assistant_kids WHERE assistant = ? ORDER BY child', a.id).map((x) => x.child) }));
   }
-  state() { return { open: this.isOpen ? Math.ceil((this.#open - this.now()) / MIN) : 0, list: this.list() }; }
+  state(me) { return { open: this.isOpen ? Math.ceil((this.#open - this.now()) / MIN) : 0, list: this.list(me) }; }
 
   #choices(a) {
     const name = typeof a.name === 'string' ? a.name.trim().replace(/\s+/g, ' ') : '';
@@ -69,14 +69,17 @@ export class Assistants {
   }
   #add(me, c, site, client) {
     // Connecting the same one again takes the place of the old connection.
-    if (client) for (const old of this.all('SELECT id FROM assistants WHERE active = 1 AND by_user = ? AND name = ? AND site = ?', me.id, c.name, site)) this.#end(old.id);
+    // What it already used of today's limit comes along, even if it was disconnected in between.
+    const before = client ? this.all('SELECT id, active, name, spent, spent_day FROM assistants WHERE by_user = ? AND site = ?', me.id, site) : this.all('SELECT id, 0 AS active, name, spent, spent_day FROM assistants WHERE by_user = ? AND site IS NULL AND name = ?', me.id, c.name);
+    const today = this.bank.today(), spent = Math.max(0, ...before.filter((x) => x.spent_day === today).map((x) => x.spent)), old = before.filter((x) => x.active && x.name === c.name).map((x) => x.id);
     if (this.one('SELECT COUNT(*) AS n FROM assistants WHERE active = 1').n >= 20) no('You have 20 assistants connected. Disconnect one first.', 409);
-    const id = Number(this.run('INSERT INTO assistants (name, level, free, site, client, by_user, day) VALUES (?,?,?,?,?,?,?)', c.name, c.level, c.free, site, client, me.id, this.bank.today()).lastInsertRowid);
+    const id = Number(this.run('INSERT INTO assistants (name, level, free, site, client, by_user, day, spent, spent_day) VALUES (?,?,?,?,?,?,?,?,?)', c.name, c.level, c.free, site, client, me.id, today, spent, today).lastInsertRowid);
+    for (const o of old) { this.run("UPDATE requests SET assistant = ? WHERE assistant = ? AND status = 'waiting'", id, o); this.#end(o); }
     for (const k of c.kids) this.run('INSERT INTO assistant_kids VALUES (?,?)', id, k);
     return id;
   }
-  #end(id) { this.run('UPDATE assistants SET active = 0 WHERE id = ?', id); this.run('DELETE FROM assistant_tokens WHERE assistant = ?', id); }
-  end(id) { if (!Number.isSafeInteger(id) || !this.one('SELECT 1 FROM assistants WHERE id = ? AND active = 1', id)) no('That assistant is already disconnected.', 409); tx(this.db, () => this.#end(id)); }
+  #end(id) { endAssistants(this.db, { id }); }
+  end(id) { if (!Number.isSafeInteger(id) || !this.one('SELECT 1 FROM assistants WHERE id = ? AND active = 1', id)) no('That assistant is already disconnected.', 409); tx(this.db, () => this.#end(id)); this.#codes.clear(); }
   change(id, a) {
     const was = Number.isSafeInteger(id) && this.one('SELECT id FROM assistants WHERE id = ? AND active = 1', id); if (!was) no('That assistant is no longer connected.', 409);
     const c = this.#choices(a);
@@ -90,16 +93,16 @@ export class Assistants {
   }
 
   // ---- OAuth ----
-  register(a) {
+  register(a, from = '') {
     if (!this.isOpen) bad('access_denied', 'To connect an assistant, a parent first opens Settings in Dimbledime and chooses Connect an assistant.', 403);
-    if (!this.#register.ok()) bad('temporarily_unavailable', 'Too many tries. Wait 15 minutes.', 429);
+    if (!this.#register.each.ok(from) || !this.#register.all.ok()) bad('temporarily_unavailable', 'Too many tries. Wait 15 minutes.', 429);
     const uris = a.redirect_uris;
     if (!Array.isArray(uris) || !uris.length || uris.length > 10 || !uris.every(address)) bad('invalid_redirect_uri', 'Each redirect_uri must be an https address, or http on this computer.');
     const name = typeof a.client_name === 'string' ? a.client_name.trim().slice(0, 60) : '', how = ['client_secret_basic', 'client_secret_post'].includes(a.token_endpoint_auth_method) ? a.token_endpoint_auth_method : 'none';
     const id = token('c'), secret = how === 'none' ? null : token('s');
     this.run('INSERT INTO assistant_clients (id, name, uris, secret_hash, at) VALUES (?,?,?,?,?)', id, name, JSON.stringify(uris), secret && sha(secret), this.now());
     // Keep the ones in use, and the newest of the rest.
-    this.run('DELETE FROM assistant_clients WHERE id NOT IN (SELECT client FROM assistants WHERE active = 1 AND client IS NOT NULL) AND id NOT IN (SELECT id FROM assistant_clients ORDER BY at DESC, rowid DESC LIMIT 50)');
+    this.run('DELETE FROM assistant_clients WHERE id NOT IN (SELECT client FROM assistants WHERE active = 1 AND client IS NOT NULL) AND id NOT IN (SELECT id FROM assistant_clients ORDER BY at DESC, rowid DESC LIMIT 400)');
     return { client_id: id, client_id_issued_at: Math.floor(this.now() / 1000), ...(secret && { client_secret: secret, client_secret_expires_at: 0 }), ...(name && { client_name: name }), redirect_uris: uris, token_endpoint_auth_method: how, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] };
   }
 
@@ -123,10 +126,10 @@ export class Assistants {
     return this.#back(to, base, q, { code });
   }
 
-  #pair(id, level) {
+  #pair(id, level, from = null) {
     const access = token('a'), refresh = token('r'), now = this.now();
     this.run('DELETE FROM assistant_tokens WHERE expires < ?', now);
-    this.run("INSERT INTO assistant_tokens (token_hash, assistant, use, expires) VALUES (?,?,'access',?), (?,?,'refresh',?)", sha(access), id, now + ACCESS, sha(refresh), id, now + REFRESH);
+    this.run("INSERT INTO assistant_tokens (token_hash, assistant, use, expires, swapped_from) VALUES (?,?,'access',?,?), (?,?,'refresh',?,?)", sha(access), id, now + ACCESS, from, sha(refresh), id, now + REFRESH, from);
     return { access_token: access, token_type: 'Bearer', expires_in: ACCESS / 1000, refresh_token: refresh, scope: level };
   }
   // Swaps a code, or an earlier refresh token, for a new pair.
@@ -135,11 +138,14 @@ export class Assistants {
     if (!c || (c.secret_hash && !same(sha(String(bsecret ?? a.client_secret ?? '')), c.secret_hash))) bad('invalid_client', 'This assistant is not registered. Connect it again.', 401);
     if (a.resource && ![`${base}/mcp`, `${base}/mcp/`, base, `${base}/`].includes(a.resource)) bad('invalid_target', 'That is a different app.');
     if (a.grant_type === 'authorization_code') {
-      const h = sha(String(a.code ?? '')), k = this.#codes.get(h); this.#codes.delete(h); // one try, right or wrong
+      const h = sha(String(a.code ?? '')), k = this.#codes.get(h); // one try, right or wrong
+      // A code that turns up twice may have been stolen, so whatever the first use made ends too.
+      if (k?.used) { if (k.made) tx(this.db, () => this.#end(k.made)); bad('invalid_grant', 'That code was already used. Connect again.'); }
+      if (k) k.used = true;
       const proof = createHash('sha256').update(String(a.code_verifier ?? '')).digest('base64url');
       if (!k || k.until < this.now() || k.client !== c.id || (a.redirect_uri !== undefined && a.redirect_uri !== k.uri) || !same(proof, k.challenge)) bad('invalid_grant', 'That code is wrong or too old. Connect again.');
       const me = this.one("SELECT id FROM users WHERE id = ? AND role = 'parent' AND active = 1", k.me); if (!me) bad('invalid_grant', 'Connect again.');
-      try { return tx(this.db, () => { this.#choices(k.choices); return this.#pair(this.#add(me, k.choices, k.site, c.id), k.choices.level); }); }
+      try { return tx(this.db, () => { this.#choices(k.choices); k.made = this.#add(me, k.choices, k.site, c.id); return this.#pair(k.made, k.choices.level); }); }
       catch (e) { if (e instanceof Problem) bad('invalid_grant', e.message); throw e; }
     }
     if (a.grant_type === 'refresh_token') {
@@ -148,7 +154,8 @@ export class Assistants {
       // Each is used once. A minute's grace covers an answer that got lost. Later than that, two parties hold the same
       // token and one of them shouldn't, so the connection ends.
       if (r.spent && r.spent + GRACE < this.now()) { tx(this.db, () => this.#end(r.assistant)); this.log(`Disconnected ${r.name}: an old sign-in was used again.`); bad('invalid_grant', 'This sign-in was already used. Connect again.'); }
-      return tx(this.db, () => { this.run('UPDATE assistant_tokens SET spent = COALESCE(spent, ?) WHERE token_hash = ?', this.now(), h); return this.#pair(r.assistant, r.level); });
+      // Within that minute the second answer replaces the first, so there's never more than one line of sign-ins.
+      return tx(this.db, () => { this.run('DELETE FROM assistant_tokens WHERE swapped_from = ?', h); this.run('UPDATE assistant_tokens SET spent = COALESCE(spent, ?) WHERE token_hash = ?', this.now(), h); return this.#pair(r.assistant, r.level, h); });
     }
     bad('unsupported_grant_type', 'Use authorization_code or refresh_token.');
   }
@@ -161,6 +168,12 @@ export class Assistants {
     a.kids = this.all("SELECT u.id, u.name, u.username, u.role FROM assistant_kids k JOIN users u ON u.id = k.child AND u.active = 1 WHERE k.assistant = ? ORDER BY u.id", a.id);
     return a;
   }
+  // A web page on some other site has no business here, even with a token. Programs don't send an origin at all.
+  trusts(origin, own) {
+    if (origin === undefined || own.includes(origin)) return true;
+    let u; try { u = new URL(origin); } catch { return false; }
+    return loopback(u) || (u.protocol === 'https:' && (['claude.ai', 'claude.com', 'chatgpt.com', 'chat.openai.com', 'grok.com', 'grok.x.ai', 'gemini.google.com'].includes(u.hostname) || !!this.one('SELECT 1 FROM assistants WHERE active = 1 AND site = ?', u.hostname)));
+  }
   // At most 60 calls a minute each.
   allowed(id) { if (!this.#calls.has(id)) this.#calls.set(id, new Rate(60, MIN, () => this.now())); return this.#calls.get(id).ok(); }
 
@@ -171,8 +184,8 @@ export class Assistants {
     if (hit.length === 1) return hit[0];
     no(hit.length ? `Two children are called that. Use the id instead: ${hit.map((k) => k.id).join(' or ')}.` : bot.kids.length ? `Pick one of: ${bot.kids.map((k) => k.name).join(', ')}.` : 'This assistant has no children it can see.');
   }
-  #jar(k, v, or) {
-    const jars = this.bank.jars(k.id), t = String(v ?? or).trim().toLowerCase(), hit = jars.filter((j) => j.key === t).concat(jars.filter((j) => j.key !== t && j.name.toLowerCase() === t));
+  #jar(bot, k, v, or) {
+    const jars = this.bank.jars(k.id), t = String(v ?? or).trim().toLowerCase(), hit = jars.filter((j) => j.key === t).concat(jars.filter((j) => j.key !== t && [j.name, this.hide(bot, j.name)].some((x) => x.toLowerCase() === t)));
     return hit[0] ?? no(`${k.name}'s jars are: ${jars.map((j) => j.name).join(', ')}.`);
   }
   overview(bot) {
@@ -192,10 +205,30 @@ export class Assistants {
     }) };
   }
   history(bot, a) {
-    const k = this.#kid(bot, a.child), j = a.jar === undefined ? null : this.#jar(k, a.jar), today = this.bank.today(), date = (v, or) => (v === undefined ? or : typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) ? v : no('Dates look like 2027-01-31.'));
+    const k = this.#kid(bot, a.child), j = a.jar === undefined ? null : this.#jar(bot, k, a.jar), today = this.bank.today(), date = (v, or) => (v === undefined ? or : typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) ? v : no('Dates look like 2027-01-31.'));
     const from = date(a.from, plus(today, -90)), to = date(a.to, today), max = a.limit === undefined ? 100 : Number.isSafeInteger(a.limit) && a.limit > 0 ? Math.min(a.limit, 500) : no('The limit is a whole number from 1 to 500.');
-    const rows = this.all(`SELECT * FROM (SELECT l.id, l.day, j.key, j.name AS jar, l.note, l.amount, SUM(l.amount) OVER (PARTITION BY l.jar ORDER BY l.day, l.id) AS after FROM ledger l JOIN jars j ON j.child = l.child AND j.key = l.jar WHERE l.child = ?) WHERE (? IS NULL OR key = ?) AND day >= ? AND day <= ? ORDER BY day DESC, id DESC LIMIT ?`, k.id, j?.key ?? null, j?.key ?? null, from, to, max + 1);
-    return { child: k.name, from, to, currency: 'USD', newest_first: rows.slice(0, max).map((r) => ({ date: r.day, jar: r.jar, description: r.note, amount: r.amount / 100, jar_balance_after: r.after / 100 })), more_entries_not_shown: rows.length > max };
+    const rows = this.all(`SELECT * FROM (SELECT l.id, l.day, j.key, j.name AS jar, l.note, l.kind, l.grp, l.amount, SUM(l.amount) OVER (PARTITION BY l.jar ORDER BY l.day, l.id) AS after FROM ledger l JOIN jars j ON j.child = l.child AND j.key = l.jar WHERE l.child = ?) WHERE (? IS NULL OR key = ?) AND day >= ? AND day <= ? ORDER BY day DESC, id DESC LIMIT ?`, k.id, j?.key ?? null, j?.key ?? null, from, to, max + 1);
+    return { child: k.name, from, to, currency: 'USD', newest_first: rows.slice(0, max).map((r) => ({ date: r.day, jar: r.jar, description: this.#says(bot, k, r), amount: r.amount / 100, jar_balance_after: r.after / 100 })), more_entries_not_shown: rows.length > max };
+  }
+  // Money between two children is in both histories. If the other one wasn't picked, only the fact that it moved is told.
+  // An undo shares its group with both sides too, so it's covered the same way.
+  #says(bot, k, r) {
+    if (!['send', 'missed'].includes(r.kind)) return r.note;
+    const other = this.all('SELECT DISTINCT child FROM ledger WHERE grp = ? AND child <> ?', r.grp, k.id).some((x) => !bot.kids.some((y) => y.id === x.child)); if (!other) return r.note;
+    const undo = r.note.startsWith('Undo: ') ? 'Undo: ' : '', out = (r.amount < 0) !== !!undo;
+    return undo + (r.kind === 'missed' ? (out ? 'Missed chore' : "Did another child's chore") : out ? 'Payment to another child' : 'Payment from another child');
+  }
+  // Everything an assistant reads goes through this last. It takes out the names of children it wasn't given, wherever
+  // someone typed them.
+  hide(bot, v) {
+    if (typeof v === 'string') { for (const re of this.#names(bot)) v = v.replace(re, 'another child'); return v; }
+    if (Array.isArray(v)) return v.map((x) => this.hide(bot, x));
+    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([a, b]) => [a, this.hide(bot, b)])) : v;
+  }
+  #names(bot) {
+    const low = (s) => s.toLowerCase(); bot.hidden ??= this.all("SELECT id, name FROM users WHERE role = 'child'").filter((u) => !bot.kids.some((k) => k.id === u.id || low(k.name) === low(u.name)))
+      .map((u) => new RegExp(`(?<![\\p{L}\\p{N}])${u.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu'));
+    return bot.hidden;
   }
   chore(bot, a) {
     const k = this.#kid(bot, a.child), c = this.bank.state(k, 1).chores.find((x) => x.id === a.chore_id) ?? no(`${k.name} doesn't have that chore. Get the overview again.`);
@@ -205,7 +238,7 @@ export class Assistants {
   }
   // Money in or out. Up to the parent's daily limit it's recorded at once. Past that it waits in the app for a parent.
   money(bot, a, way) {
-    const k = this.#kid(bot, a.child), j = this.#jar(k, a.jar, 'spend'), c = this.#cents(a.amount), n = typeof a.description === 'string' ? a.description.trim() : '';
+    const k = this.#kid(bot, a.child), j = this.#jar(bot, k, a.jar, 'spend'), c = this.#cents(a.amount), n = typeof a.description === 'string' ? a.description.trim() : '';
     if (!n || n.length > 80) no('Say what it was for, in 80 letters or fewer.');
     const today = this.bank.today();
     return tx(this.db, () => {
@@ -223,12 +256,12 @@ export class Assistants {
   }
   // These run as the parent who connected it, but only for the children it was given.
   move(bot, a) {
-    const k = this.#kid(bot, a.child), from = this.#jar(k, a.from), to = this.#jar(k, a.to);
+    const k = this.#kid(bot, a.child), from = this.#jar(bot, k, a.from), to = this.#jar(bot, k, a.to);
     this.#as(bot, () => this.bank.act({ id: bot.by_user, role: 'parent' }, 'move', { child: k.id, from: from.key, to: to.key, amount: this.#cents(a.amount) }));
     const has = (j) => `${j.name} now has $${(this.bank.balance(k.id, j.key) / 100).toFixed(2)}`; return { moved: true, message: `${has(from)} and ${has(to)}.` };
   }
   goal(bot, a) {
-    const k = this.#kid(bot, a.child), j = this.#jar(k, a.jar, 'save');
+    const k = this.#kid(bot, a.child), j = this.#jar(bot, k, a.jar, 'save');
     if (this.one('SELECT COUNT(*) AS n FROM goals WHERE child = ?', k.id).n >= 20) no(`${k.name} already has 20 goals.`, 409);
     this.#as(bot, () => this.bank.act(k, 'addGoal', { child: k.id, jar: j.key, name: a.name, target: this.#cents(a.target) }));
     return { added: true, message: `Goal added for ${k.name}'s ${j.name} jar.` };
@@ -293,9 +326,9 @@ export function mcp(x, bot, m, headers, version, changed) {
       if (typeof a !== 'object' || Array.isArray(a)) no('Send the details as named values.');
       for (const k of Object.keys(a)) if (!Object.hasOwn(known, k)) no(`There is no "${k.slice(0, 40)}" here.`);
       for (const k of t.inputSchema.required) if (a[k] === undefined) no(`"${k}" is missing.`);
-      const out = t.run(x, bot, a); if (t.write) changed();
+      const out = x.hide(bot, t.run(x, bot, a)); if (t.write) changed();
       return ok({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false });
-    } catch (e) { if (!(e instanceof Problem)) throw e; return ok({ content: [{ type: 'text', text: e.message }], isError: true }); }
+    } catch (e) { if (!(e instanceof Problem)) throw e; return ok({ content: [{ type: 'text', text: x.hide(bot, e.message) }], isError: true }); }
   }
   return fail(-32601, 'Method not found', modern ? 404 : 200);
 }

@@ -1,7 +1,7 @@
 process.env.TZ = 'America/Denver';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, renameSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
@@ -1514,6 +1514,7 @@ test('the spreadsheet has every entry for a parent, only their own for a child, 
   const f = await family();
   await f.mom.act('add', { child: f.m, amount: 5000, jar: 'spend', note: '=HYPERLINK("http://x")' });
   await f.mom.act('spend', { child: f.m, amount: 5, jar: 'spend', note: 'Gum, "sour"' });
+  await f.mom.act('add', { child: f.l, amount: 1, jar: 'give', note: 'a;=1+1' });
   await f.mom.act('move', { child: f.m, amount: 1000, from: 'spend', to: 'save' });
   await f.mom.act('add', { child: f.l, amount: 700, jar: 'spend', note: 'Leo only' });
   const undo = (await f.mom.state()).log.find((x) => x.note === 'Leo only').grp; await f.mom.act('undo', { grp: undo });
@@ -1523,10 +1524,11 @@ test('the spreadsheet has every entry for a parent, only their own for a child, 
   assert.equal(rows.length - 1, f.app.db.prepare('SELECT COUNT(*) n FROM ledger').get().n);
   assert.deepEqual(rows[1], ['2026-12-22', 'Maya', 'Spend', `'=HYPERLINK("http://x")`, '50.00', '50.00', 'Money in', 'Pat']);
   assert.deepEqual(rows[2].slice(3, 7), ['Gum, "sour"', '-0.05', '49.95', 'Spending']);
+  assert.ok(rows.some((r) => r[3] === "a;'=1+1"));
   assert.deepEqual(rows.at(-1).slice(3, 7), ['Undo: Leo only', '-7.00', '0.00', 'Undo']);
   // A child sees only their own, and nobody signed out sees anything.
   const own = parseCsv(await (await (await files(f, 'leo', '993071'))('/api/history')).text());
-  assert.ok(own.length === 3 && own.slice(1).every((x) => x[1] === 'Leo'));
+  assert.ok(own.length === 4 && own.slice(1).every((x) => x[1] === 'Leo'));
   assert.equal((await fetch(f.base + '/api/history')).status, 401);
   // An archived child's history is still the family's.
   await f.mom.act('archiveChild', { child: f.m }); assert.equal(parseCsv(await (await mom('/api/history')).text()).length, rows.length);
@@ -1552,7 +1554,8 @@ test('a downloaded backup needs a parent and their password, holds everything bu
   assert.equal((await f.mom.state()).copies.saved, null);
   const mom = await files(f, 'pat', 'long enough pw'), r = await mom('/api/backup', { password: 'long enough pw' }), file = Buffer.from(await r.arrayBuffer());
   assert.equal(r.status, 200); assert.match(r.headers.get('content-disposition'), /filename="dimbledime-2026-12-22\.db"/);
-  assert.equal((await f.mom.state()).copies.saved, '2026-12-22');
+  assert.equal((await f.mom.state()).copies.saved, null); // sent, but the page hasn't said it arrived
+  assert.equal((await f.maya.call('/api/backup/received', {})).status, 403); await f.mom.call('/api/backup/received', {}); assert.equal((await f.mom.state()).copies.saved, '2026-12-22');
   assert.deepEqual(readdirSync(tmpdir()).filter((x) => x.startsWith('dimbledime-backup-')), []); // nothing left behind
   const live = await f.mom.state(), hashes = f.app.db.prepare('SELECT token_hash h FROM sessions UNION ALL SELECT token_hash FROM devices').all();
   assert.ok(hashes.length > 3); for (const { h } of hashes) assert.ok(!file.includes(h)); // not even in the file's unused space
@@ -1562,6 +1565,21 @@ test('a downloaded backup needs a parent and their password, holds everything bu
   const t = await boot(dir), again = t.person(); assert.equal((await again.call('/api/login', { username: 'pat', password: 'long enough pw' })).status, 200);
   const back = await again.state(); assert.deepEqual(back.kids, live.kids); assert.deepEqual(back.plans, live.plans); assert.deepEqual(back.log, live.log);
   await t.app.close();
+});
+
+test('daily copies hold no sign-ins either, so restoring one never brings an old one back', async () => {
+  const f = await family(), old = f.app.db.prepare('SELECT token_hash h FROM sessions UNION ALL SELECT token_hash FROM devices').all(); assert.ok(old.length > 3);
+  f.c.now = new Date('2026-12-23T00:01:00'); f.app.tick(); const file = readFileSync(join(f.dir, 'snapshots', 'dimbledime-2026-12-23.db')); for (const { h } of old) assert.ok(!file.includes(h));
+  await f.app.close(); const dir = mkdtempSync(join(tmpdir(), 'jar-')); writeFileSync(join(dir, 'dimbledime.db'), file); const t = await boot(dir), again = t.person();
+  assert.equal(t.app.db.prepare('SELECT COUNT(*) n FROM sessions').get().n, 0); assert.equal((await again.call('/api/login', { username: 'pat', password: 'long enough pw' })).status, 200); await t.app.close();
+});
+
+test('parents can still open the app and download a backup when the daily copies are unreachable', async () => {
+  const f = await family(), dir = join(f.dir, 'snapshots'); renameSync(dir, dir + '-away'); writeFileSync(dir, 'in the way'); f.app.tick();
+  const s = await f.mom.state(); assert.equal(s.status, 200); assert.deepEqual(s.copies, { last: null, late: true, saved: null }); assert.equal((await f.maya.state()).status, 200);
+  assert.equal((await (await files(f, 'pat', 'long enough pw'))('/api/backup', { password: 'long enough pw' })).status, 200);
+  rmSync(dir); f.app.tick(); assert.equal((await f.mom.state()).copies.late, false); // it makes the folder again by itself
+  await f.app.close();
 });
 
 test('wrong passwords for a backup and for a password change share one limit', async () => {
@@ -1761,9 +1779,77 @@ test('the newest and older versions of the assistant standard both work', async 
   await f.app.close();
 });
 
-test('a restored backup has no assistant still connected', async () => {
+test('changing or resetting a password, or archiving a parent, ends what they connected for good', async () => {
+  const f = await family(); await f.mom.act('addParent', { name: 'Sam', username: 'sam', password: 'another long pw' }); const sam = f.person(); await sam.call('/api/login', { username: 'sam', password: 'another long pw' });
+  const make = async (who, pw) => (await who.call('/api/assistants/key', { name: 'T', level: 'read', kids: [f.m], password: pw })).key, works = async (k) => (await talk(f, k, 'ping')).status === 200;
+  const mine = await make(f.mom, PW), theirs = await make(sam, 'another long pw'); assert.deepEqual((await f.mom.state()).assistants.list.map((x) => x.mine), [true, false]);
+  // A code approved just before the change is dropped too.
+  await f.mom.call('/api/assistants/open', {}); const r = await register(f), p = pkce(), code = new URL((await f.mom.call('/api/assistants/approve', { asked: { client_id: r.client_id, redirect_uri: CLAUDE, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256' }, name: 'C', level: 'read', kids: [f.m], password: PW })).to).searchParams.get('code');
+  assert.equal((await f.mom.call('/api/password', { current: PW, password: 'a brand new pw' })).status, 200);
+  assert.equal(await works(mine), false); assert.equal(await works(theirs), true); assert.equal((await f.mom.state()).assistants.open, 0); assert.equal((await tokens(f, { grant_type: 'authorization_code', code, code_verifier: p.v, client_id: r.client_id })).error, 'invalid_grant');
+  const again = await make(f.mom, 'a brand new pw'); execFileSync(process.execPath, ['src/reset-password.js', 'pat'], { env: { ...process.env, DATA_DIR: f.dir }, stdio: 'pipe' }); assert.equal(await works(again), false); assert.equal(await works(theirs), true);
+  const kim = f.person(); await sam.act('addParent', { name: 'Kim', username: 'kim', password: 'third long pw' }); await kim.call('/api/login', { username: 'kim', password: 'third long pw' });
+  const id = (await kim.state()).parents.find((x) => x.name === 'Sam').id; await kim.act('archiveParent', { id }); await kim.act('restore', { id }); assert.notEqual(await works(theirs), true);
+  await f.app.close();
+});
+
+test('disconnecting drops what is waiting, connecting again keeps it, and the daily limit never starts over', async () => {
+  const f = await family(); await f.mom.act('add', { child: f.m, amount: 9000, jar: 'spend' }); const w = { level: 'write', free: 1000, kids: [f.m] };
+  const buy = (key, amount) => tool(f, key, 'record_spending', { child: 'Maya', amount, description: 'x' }), one = await connected(f, w); assert.equal((await buy(one.t.access_token, 10)).recorded, true); assert.equal((await buy(one.t.access_token, 500)).error !== null, true); await buy(one.t.access_token, 50);
+  const two = await connected(f, w); assert.equal((await f.mom.state()).requests.length, 1); assert.equal((await buy(two.t.access_token, 1)).waiting, true); // still used up
+  let q = (await f.mom.state()).requests; assert.equal(q.length, 2); await f.mom.call('/api/assistants/end', { id: (await f.mom.state()).assistants.list[0].id });
+  assert.equal((await f.mom.state()).requests.length, 0); assert.equal((await f.mom.act('approveRequest', { id: q[0].id })).status, 409);
+  const three = await connected(f, { ...w, name: 'Another name' }); assert.equal((await buy(three.t.access_token, 1)).waiting, true);
+  const key = async () => (await f.mom.call('/api/assistants/key', { ...w, name: 'Tool', password: PW })).key; assert.equal((await buy(await key(), 10)).recorded, true); assert.equal((await buy(await key(), 1)).waiting, true);
+  // A code approved just before Disconnect can't be swapped for a new connection.
+  const p = pkce(), code = new URL((await f.mom.call('/api/assistants/approve', { asked: { ...three.asked, code_challenge: p.c }, ...w, name: 'Late', password: PW })).to).searchParams.get('code'); await f.mom.call('/api/assistants/end', { id: (await f.mom.state()).assistants.list[0].id });
+  assert.equal((await tokens(f, { grant_type: 'authorization_code', code, code_verifier: p.v, client_id: three.r.client_id, redirect_uri: CLAUDE })).error, 'invalid_grant');
+  await f.app.close();
+});
+
+test('a brother or sister who was not picked stays private, in payments, undos, chores and typed words', async () => {
+  const f = await family(); for (const c of [f.m, f.l]) await f.mom.act('add', { child: c, amount: 5000, jar: 'spend', note: 'Start' });
+  await f.mom.act('transfer', { child: f.l, to: f.m, amount: 300, jar: 'spend', note: 'secret trade' }); await f.mom.act('undo', { grp: (await f.mom.state()).log[0].grp }); await f.maya.act('send', { to: f.l, amount: 200, jar: 'spend', note: 'candy' });
+  await f.mom.act('addChore', { title: 'Trash', every: 'week', pay: 100, cost: 100, kids: [f.l] }); await f.mom.act('missChore', { id: (await f.mom.state()).chores[0].id, jar: 'spend', amount: 100, to: f.m });
+  await f.mom.act('add', { child: f.m, amount: 100, jar: 'spend', note: "leo's old ball, not Leopard" }); await f.mom.act('addJar', { child: f.m, name: "Leo's gift", kind: 'save', color: 'teal' }); await f.mom.act('addGoal', { child: f.m, name: 'Gift for LEO', target: 900 });
+  const read = async (kids) => { const key = (await f.mom.call('/api/assistants/key', { name: 'K' + kids.length, level: 'write', kids, password: PW })).key; return { key, h: await tool(f, key, 'money_history', { child: 'Maya' }), o: await tool(f, key, 'family_overview') }; };
+  const one = await read([f.m]), text = JSON.stringify([one.h, one.o, await tool(f, one.key, 'money_history', { child: 'Maya', jar: 'nope' })]); assert.ok(!/\bleo\b|secret|candy/i.test(text), text);
+  assert.deepEqual(one.h.newest_first.map((x) => [x.description, x.amount]), [["another child's old ball, not Leopard", 1], ["Did another child's chore", 1], ['Payment to another child', -2], ['Undo: Payment from another child', -3], ['Payment from another child', 3], ['Start', 50]]);
+  assert.equal((await tool(f, one.key, 'move_money', { child: 'Maya', amount: 1, from: 'Spend', to: "another child's gift" })).moved, true); // it can still use the name it was shown
+  const both = await read([f.m, f.l]); assert.ok(/secret trade/.test(JSON.stringify(both.h)) && /Leo/.test(JSON.stringify(both.o)));
+  // Paying a parent isn't about another child.
+  await f.maya.act('send', { to: (await f.maya.state()).family.find((x) => x.role === 'parent').id, amount: 100, jar: 'spend', note: 'thanks' }); assert.match((await tool(f, one.key, 'money_history', { child: 'Maya' })).newest_first[0].description, /To Pat: thanks/);
+  await f.app.close();
+});
+
+test('there is never more than one line of sign-ins, and a code used twice ends the connection', async () => {
+  const f = await family(), { r, t, p, code } = await connected(f), renew = (x) => tokens(f, { grant_type: 'refresh_token', refresh_token: x, client_id: r.client_id }), ok = async (x) => (await talk(f, x, 'ping')).status === 200;
+  const a = await renew(t.refresh_token), b = await renew(t.refresh_token); assert.equal(await ok(a.access_token), false); assert.equal((await renew(a.refresh_token)).error, 'invalid_grant'); assert.equal(await ok(b.access_token), true); assert.equal((await renew(b.refresh_token)).status, 200);
+  const c = await connected(f); assert.equal(await ok(c.t.access_token), true); assert.equal((await tokens(f, { grant_type: 'authorization_code', code: c.code, code_verifier: c.p.v, client_id: c.r.client_id, redirect_uri: CLAUDE })).error, 'invalid_grant'); assert.equal(await ok(c.t.access_token), false); assert.ok(code && p);
+  await f.app.close();
+});
+
+test('web pages on other sites are refused, and one address cannot use up everyone\'s registrations', async () => {
+  const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'read', kids: [f.m], password: PW })).key, from = async (origin) => (await talk(f, key, 'ping', {}, origin === undefined ? {} : { origin })).status;
+  for (const o of [undefined, f.base, 'https://claude.ai', 'https://gemini.google.com', 'http://localhost:6274']) assert.equal(await from(o), 200, o);
+  for (const o of ['https://evil.example', 'null', 'http://claude.ai', 'https://claude.ai.evil.example', 'http://localhost.evil.example', 'file://']) assert.equal(await from(o), 403, o);
+  await f.app.close();
+  const t = await boot(undefined, undefined, { addressHeader: 'X-Forwarded-For' }), a = t.person(); await a.call('/api/setup', { code: t.app.setupCode, name: 'Pat', username: 'pat', password: PW }); await a.call('/api/assistants/open', {});
+  const reg = async (ip) => (await fetch(t.base + '/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip }, body: JSON.stringify({ redirect_uris: [CLAUDE] }) })).status;
+  for (let i = 0; i < 10; i++) assert.equal(await reg('203.0.113.9'), 201); assert.equal(await reg('203.0.113.9'), 429); assert.equal(await reg('198.51.100.7'), 201); await t.app.close();
+});
+
+test('goals and chores an assistant adds carry its name through to the payment', async () => {
+  const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'Helper', level: 'write', kids: [f.m], password: PW })).key;
+  await tool(f, key, 'add_goal', { child: 'Maya', name: 'Skates', target: 60 }); await tool(f, key, 'add_chore', { title: 'Shovel', children: ['Maya'], pays: 5, how_often: 'once' });
+  let s = await f.mom.state(); assert.equal(s.goals[0].assistant, 'Helper'); assert.equal(s.chores[0].added, 'Helper'); await f.maya.act('finishChore', { id: s.chores[0].id }); await f.mom.act('approveChore', { id: s.chores[0].id }); s = await f.mom.state(); assert.equal(s.log[0].assistant, 'Helper');
+  await f.app.close();
+});
+
+test('a restored backup or daily copy has no assistant still connected', async () => {
   const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'read', kids: [f.m], password: PW })).key; await connected(f);
   const file = Buffer.from(await (await (await files(f, 'pat', PW))('/api/backup', { password: PW })).arrayBuffer()); assert.equal((await talk(f, key, 'ping')).status, 200);
-  await f.app.close(); const dir = mkdtempSync(join(tmpdir(), 'jar-')); writeFileSync(join(dir, 'dimbledime.db'), file); const t = await boot(dir);
-  assert.equal((await fetch(t.base + '/mcp', { headers: { authorization: `Bearer ${key}` } })).status, 404); assert.equal(t.app.db.prepare('SELECT COUNT(*) n FROM assistant_tokens').get().n, 0); await t.app.close();
+  f.c.now = new Date('2026-12-23T00:01:00'); f.app.tick(); const daily = readFileSync(join(f.dir, 'snapshots', 'dimbledime-2026-12-23.db')); await f.app.close();
+  for (const copy of [file, daily]) { const dir = mkdtempSync(join(tmpdir(), 'jar-')); writeFileSync(join(dir, 'dimbledime.db'), copy); const t = await boot(dir);
+  assert.equal((await fetch(t.base + '/mcp', { headers: { authorization: `Bearer ${key}` } })).status, 404); assert.equal(t.app.db.prepare('SELECT COUNT(*) n FROM assistant_tokens').get().n, 0); await t.app.close(); }
 });

@@ -3,11 +3,11 @@ import { readFileSync, readdirSync, mkdirSync, renameSync, rmSync, existsSync } 
 import { join, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { openDb, tx } from './db.js';
+import { openDb, cleanCopy, tx } from './db.js';
 import { Bank, Problem, SETS_PASSWORD, plus } from './bank.js';
 import { historyCsv, backupCopy } from './export.js';
 import { Assistants, OAuthError, describe, mcp } from './assistants.js';
-import { hashPassword, checkPassword, newSession, newToken, endSession, endAllSessions, sessionUser, clearGuard, addressOf, Guard, Gate, Rate } from './auth.js';
+import { hashPassword, checkPassword, newSession, newToken, endSession, endAllSessions, sessionUser, endAssistants, clearGuard, addressOf, Guard, Gate, Rate } from './auth.js';
 
 const VERSION = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version;
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -60,15 +60,17 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
   function snapshot() {
     const dir = join(dataDir, 'snapshots'), name = `dimbledime-${bank.today()}.db`;
     if (existsSync(join(dir, name))) return;
+    mkdirSync(dir, { recursive: true });
     const tmp = join(dir, 'partial.tmp');
-    rmSync(tmp, { force: true });
-    db.prepare('VACUUM INTO ?').run(tmp);
+    cleanCopy(db, tmp);
     renameSync(tmp, join(dir, name));
     for (const old of readdirSync(dir).filter((f) => /^dimbledime-.*\.db$/.test(f)).sort().slice(0, -7)) rmSync(join(dir, old));
   }
   // For parents: the newest daily copy, whether it's overdue, and when a parent last downloaded a backup.
   function copies() {
-    const today = bank.today(), last = readdirSync(join(dataDir, 'snapshots')).map((f) => /^dimbledime-(\d{4}-\d\d-\d\d)\.db$/.exec(f)?.[1]).filter((d) => d && d <= today).sort().at(-1) ?? null;
+    const today = bank.today(); let found = [];
+    try { found = readdirSync(join(dataDir, 'snapshots')); } catch (e) { log("Couldn't look at the daily copies:", e.message); } // the warning matters most when this fails
+    const last = found.map((f) => /^dimbledime-(\d{4}-\d\d-\d\d)\.db$/.exec(f)?.[1]).filter((d) => d && d <= today).sort().at(-1) ?? null;
     const n = db.prepare("SELECT value FROM settings WHERE key = 'last_download'").get()?.value;
     return { last, late: !last || last < plus(today, -1), saved: n ? String(n).replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3') : null };
   }
@@ -125,7 +127,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
 
   async function api(req, res, url) {
     const token = cookie(req), me = sessionUser(db, token), route = `${req.method} ${url.pathname}`;
-    if (route === 'GET /api/state') return send(res, 200, me ? { ...bank.state(me, url.searchParams.get('limit')), ...(me.role === 'parent' && { copies: copies(), assistants: { ...helpers.state(), address: `${baseOf(req)}/mcp` } }), version: VERSION } : { setup: empty() });
+    if (route === 'GET /api/state') return send(res, 200, me ? { ...bank.state(me, url.searchParams.get('limit')), ...(me.role === 'parent' && { copies: copies(), assistants: { ...helpers.state(me), address: `${baseOf(req)}/mcp` } }), version: VERSION } : { setup: empty() });
     if (route === 'POST /api/setup') {
       const a = await body(req);
       if (!empty()) throw new Problem('This app is already set up.', 409);
@@ -167,7 +169,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
       const pass = await slow(async () => (await checkOwn(me, a.current)) && hashPassword(next));
       if (!pass) throw new Problem("Your current password isn't right.", 403);
       if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
-      tx(db, () => { db.prepare('UPDATE users SET pass = ? WHERE id = ?').run(pass, me.id); endAllSessions(db, me.id); clearGuard(db, me.id); });
+      tx(db, () => { db.prepare('UPDATE users SET pass = ? WHERE id = ?').run(pass, me.id); endAllSessions(db, me.id); endAssistants(db, { user: me.id }); clearGuard(db, me.id); }); if (me.role === 'parent') helpers.close();
       signIn(req, res, me.id, false, true); dropStreams();
       return send(res, 200, { ok: true });
     }
@@ -187,11 +189,16 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
       ownTry(me);
       if (!(await slow(() => checkOwn(me, a.password)))) throw new Problem("That password isn't right.", 403);
       if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
-      const today = bank.today(), file = backupCopy(db);
-      // Only for showing the date, so a full disk mustn't stop the download.
-      try { db.prepare("INSERT INTO settings VALUES ('last_download', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(Number(today.replaceAll('-', ''))); } catch (e) { log("Couldn't save the download date:", e.message); }
+      return sendFile(res, `dimbledime-${bank.today()}.db`, 'application/vnd.sqlite3', backupCopy(db));
+    }
+    // The page says so once it has the whole file, so a download that was cut off never counts.
+    if (route === 'POST /api/backup/received') {
+      if (me.role !== 'parent') throw new Problem('Only a parent can do that.', 403);
+      await body(req);
+      if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
+      db.prepare("INSERT INTO settings VALUES ('last_download', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(Number(bank.today().replaceAll('-', '')));
       changed();
-      return sendFile(res, `dimbledime-${today}.db`, 'application/vnd.sqlite3', file);
+      return send(res, 200, { ok: true });
     }
     // Connecting and changing AI assistants. Parents only, and anything that gives access asks for the password again.
     if (url.pathname.startsWith('/api/assistants/')) {
@@ -242,6 +249,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
     if (!helpers.inUse) throw new Problem('Not found.', 404);
     const get = req.method === 'GET' || req.method === 'HEAD';
     if (path === '/mcp') {
+      if (!helpers.trusts(req.headers.origin, [base, `http://${req.headers.host}`])) return plain(403, { error: 'Request came from another site.' });
       const t = /^Bearer (\S+)$/i.exec(req.headers.authorization || '')?.[1] ?? req.headers['x-api-key'], bot = helpers.who(t);
       if (!bot) return plain(401, { error: 'Sign in first.' }, { 'WWW-Authenticate': `Bearer ${t ? 'error="invalid_token", ' : ''}resource_metadata="${base}/.well-known/oauth-protected-resource/mcp", scope="read"` });
       if (req.method !== 'POST') return plain(405, { error: 'Use POST.' }, { Allow: 'POST' });
@@ -259,7 +267,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
     if (req.method === 'POST' && ['/oauth/register', '/oauth/token'].includes(path)) {
       try {
         const text = await read(req);
-        if (path === '/oauth/register') { let a; try { a = JSON.parse(text); } catch {} if (!a || typeof a !== 'object') throw new OAuthError('invalid_client_metadata', 'Send JSON.'); return plain(201, helpers.register(a)); }
+        if (path === '/oauth/register') { let a; try { a = JSON.parse(text); } catch {} if (!a || typeof a !== 'object') throw new OAuthError('invalid_client_metadata', 'Send JSON.'); return plain(201, helpers.register(a, addressOf(req, addressHeader))); }
         let basic; const h = /^Basic ([\w+/=]+)$/i.exec(req.headers.authorization || ''); if (h) { const s = Buffer.from(h[1], 'base64').toString(), i = s.indexOf(':'); try { basic = [decodeURIComponent(s.slice(0, i)), decodeURIComponent(s.slice(i + 1))]; } catch { throw new OAuthError('invalid_client', 'The sign-in could not be read.', 401); } }
         const out = helpers.exchange(Object.fromEntries(new URLSearchParams(text)), basic, base); changed(); return plain(200, out);
       } catch (e) { if (!(e instanceof OAuthError)) throw e; return plain(e.status, { error: e.code, error_description: e.message }); }
