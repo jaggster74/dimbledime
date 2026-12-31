@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, renameSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/server.js';
@@ -279,7 +280,7 @@ test('older databases upgrade, keep every entry, and leave a copy from before', 
     assert.throws(() => db.exec("INSERT INTO ledger (grp, child, jar, amount, note, day, kind, schedule_key) VALUES ('z',2,'spend',1,'x','2026-12-19','allowance','allowance:2:2026-12-19')"), /UNIQUE/);
     assert.throws(() => db.exec("INSERT INTO ledger (grp, child, jar, amount, note, day, kind) VALUES ('z',2,'nope',1,'x','2026-12-19','add')"), /FOREIGN KEY/);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []); assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
-    const copy = openDb(join(dir, 'snapshots', `before-upgrade-${from}-to-6.db`), from);
+    const copy = openDb(join(dir, 'snapshots', `before-upgrade-${from}-to-7.db`), from);
     assert.deepEqual(copy.prepare(rows).all(), before); assert.equal(copy.prepare('PRAGMA user_version').get().user_version, from);
     copy.close(); await g.app.close();
   }
@@ -854,7 +855,7 @@ test('file addresses change with their contents, and every address works', async
   assert.ok(page.includes(`name="app-version" content="${version}"`));
   assert.deepEqual(refs(page).map((r) => r.split('?')[0]).sort(), ['/app.js', '/favicon-48.png', '/icon-192.png', '/manifest.webmanifest', '/style.css']);
   const app = (await get(refs(page).find((r) => r.startsWith('/app.js')))).text, manifest = (await get(refs(page).find((r) => r.startsWith('/manifest')))).text;
-  assert.deepEqual(refs(app).map((r) => r.split('?')[0]), ['/import.js']); assert.ok(app.includes("register('/sw.js')"), 'the service worker keeps one address');
+  assert.deepEqual(refs(app).map((r) => r.split('?')[0]), ['/choices.js', '/import.js']); assert.ok(app.includes("register('/sw.js')"), 'the service worker keeps one address');
   assert.equal(JSON.parse(manifest).icons.length, 3); assert.equal(refs(manifest).length, 3);
   for (const r of [...refs(page), ...refs(app), ...refs(manifest), '/sw.js', '/app.js']) assert.equal((await get(r)).status, 200, r);
   assert.ok(!`${page}${app}`.includes('content="__VERSION__"'));
@@ -1548,9 +1549,9 @@ test('children with the same name, and jars with a name used before, stay apart 
   const f = await family(), add = (child, amount, jar) => f.mom.act('add', { child, amount, jar }); await f.mom.act('addChild', kid({ username: 'maya2', password: '552817' })); const other = (await f.mom.state()).kids[2].id;
   await add(f.m, 500, 'spend'); await add(other, 700, 'spend'); await f.mom.act('archiveChild', { child: other });
   const jarred = async (name, c) => { await f.mom.act('addJar', { child: f.l, name, kind: 'save', color: 'teal' }); const j = (await f.mom.state()).kids[1].jars.at(-1).key; await add(f.l, c, j); return j; };
-  const old = await jarred('Skates', 300); await f.mom.act('move', { child: f.l, amount: 300, from: old, to: 'spend' }); await f.mom.act('closeJar', { child: f.l, jar: old }); await jarred('skates', 400); await jarred('=x', 100); await jarred("'=x", 200);
+  const old = await jarred('Skates', 300); await f.mom.act('move', { child: f.l, amount: 300, from: old, to: 'spend' }); await f.mom.act('closeJar', { child: f.l, jar: old }); await jarred('skates', 400); await jarred('=x', 100); await jarred("'=x", 200); await f.mom.act('addChild', kid({ name: 'A / B', username: 'ab', password: '661829' })); await f.mom.act('addChild', kid({ name: 'A', username: 'a', password: '771829' })); const [ab, a] = (await f.mom.state()).kids.slice(-2).map((k) => k.id); for (const [c, name, n] of [[ab, 'C', 10], [a, 'B / C', 20]]) { await f.mom.act('addJar', { child: c, name, kind: 'save', color: 'teal' }); await add(c, n, 'jar4'); }
   const { accounts } = readEntries(readTable(parseCsv(await (await (await files(f, 'pat', 'long enough pw'))('/api/history')).text())));
-  assert.deepEqual(accounts.map((a) => [a.label, a.end, a.sum]).sort(), [['Leo / Skates', 0, 0], ['Leo / Spend', 300, 300], ['Leo / skates (2)', 400, 400], ["Leo / '=x", 100, 100], ["Leo / ''=x", 200, 200], ['Maya (maya2) / Spend', 700, 700], ['Maya / Spend', 500, 500]].sort());
+  assert.deepEqual(accounts.map((a) => [a.label, a.end, a.sum]).sort(), [['Leo / Skates', 0, 0], ['Leo / Spend', 300, 300], ['Leo / skates (2)', 400, 400], ["Leo / '=x", 100, 100], ["Leo / ''=x", 200, 200], ['Maya (maya2) / Spend', 700, 700], ['Maya / Spend', 500, 500], ['A / B / C', 10, 10], ['A / B / C (2)', 20, 20]].sort());
   await f.app.close();
 });
 
@@ -1624,4 +1625,323 @@ test('parents are told when the daily copy stops, and it clears by itself', asyn
   f.app.db.exec('DROP TRIGGER full; PRAGMA max_page_count = 1073741823');
   rmdirSync(join(dir, 'partial.tmp')); f.app.tick(); assert.deepEqual(await late(), { last: '2026-12-24', late: false, saved: null });
   await f.app.close();
+});
+
+// ---- AI assistants ----
+const PW = 'long enough pw', CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
+const pkce = () => { const v = randomBytes(32).toString('base64url'); return { v, c: createHash('sha256').update(v).digest('base64url') }; };
+const tokens = (f, a, headers = {}) => fetch(f.base + '/oauth/token', { method: 'POST', headers, body: new URLSearchParams(a) }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
+const register = (f, a = {}) => fetch(f.base + '/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [CLAUDE], client_name: 'Claude', ...a }) }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
+// Registers, has the parent approve, and swaps the code.
+async function connected(f, pick = {}, uri = CLAUDE) {
+  assert.equal((await f.mom.call('/api/assistants/open', {})).status, 200);
+  const r = await register(f, { redirect_uris: [uri] }), p = pkce(), asked = { client_id: r.client_id, redirect_uri: uri, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256', state: 'xyz', resource: f.base + '/mcp' };
+  const y = await f.mom.call('/api/assistants/approve', { asked, name: 'Claude', level: 'read', kids: [f.m], password: PW, ...pick }); assert.equal(y.status, 200, y.error);
+  const u = new URL(y.to), code = u.searchParams.get('code'), t = await tokens(f, { grant_type: 'authorization_code', code, code_verifier: p.v, client_id: r.client_id, redirect_uri: uri });
+  return { r, p, asked, u, code, t };
+}
+let n = 0;
+const talk = (f, key, method, params, headers = {}) => fetch(f.base + '/mcp', { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers }, body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method, params }) }).then(async (r) => ({ status: r.status, head: r.headers, ...(await r.json().catch(() => ({}))) }));
+const tool = async (f, key, name, args = {}) => { const r = await talk(f, key, 'tools/call', { name, arguments: args }); return r.result ? { error: r.result.isError ? r.result.content[0].text : null, ...r.result.structuredContent } : { rpc: r.error, status: r.status }; };
+
+test('nothing for assistants exists until a parent opens it, and only for a few minutes', async () => {
+  const f = await family(), all = () => Promise.all(['/mcp', '/oauth/authorize', '/.well-known/oauth-protected-resource', '/.well-known/oauth-authorization-server'].map(async (p) => (await fetch(f.base + p)).status));
+  assert.deepEqual(await all(), [404, 404, 404, 404]); assert.equal((await register(f)).status, 404);
+  assert.equal((await f.maya.call('/api/assistants/open', {})).status, 403); assert.equal((await fetch(f.base + '/api/assistants/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
+  await f.mom.call('/api/assistants/open', {}); assert.deepEqual(await all(), [401, 200, 200, 200]); assert.equal((await register(f)).status, 201);
+  assert.equal((await f.mom.state()).assistants.open, 15); assert.equal((await f.maya.state()).assistants, undefined);
+  f.c.now = new Date('2026-12-22T12:15:01'); assert.deepEqual(await all(), [404, 404, 404, 404]);
+  // One is connected, so it keeps working, but nobody new can register or be approved.
+  await f.mom.call('/api/assistants/key', { name: 'Tool', level: 'read', kids: [f.m], password: PW });
+  assert.equal((await register(f)).status, 403); assert.equal((await fetch(f.base + '/mcp')).status, 401);
+  await f.app.close();
+});
+
+test('an assistant signs in the way the standard says, once per code, and only with a parent and their password', async () => {
+  const f = await family(); await f.mom.call('/api/assistants/open', {});
+  const h = await fetch(f.base + '/mcp', { method: 'HEAD' }); assert.equal(h.status, 401);
+  const where = /resource_metadata="([^"]+)"/.exec(h.headers.get('www-authenticate'))[1], res = await (await fetch(where)).json(), srv = await (await fetch(res.authorization_servers[0] + '/.well-known/oauth-authorization-server')).json();
+  assert.equal(res.resource, f.base + '/mcp'); assert.equal(srv.issuer, f.base); assert.deepEqual(srv.code_challenge_methods_supported, ['S256']);
+  const { r, p, asked, u, code, t } = await connected(f);
+  assert.equal(u.origin + u.pathname, CLAUDE); assert.equal(u.searchParams.get('state'), 'xyz'); assert.equal(u.searchParams.get('iss'), f.base); assert.equal(t.status, 200); assert.equal(t.scope, 'read');
+  const again = { grant_type: 'authorization_code', code, code_verifier: p.v, client_id: r.client_id, redirect_uri: CLAUDE };
+  assert.equal((await tokens(f, again)).error, 'invalid_grant'); // a code works once
+  const yes = (a = {}, o = {}, who = f.mom) => who.call('/api/assistants/approve', { asked: { ...asked, ...a }, name: 'X', level: 'read', kids: [f.m], password: PW, ...o });
+  assert.equal((await yes({}, { password: 'wrong' })).status, 403); assert.equal((await yes({}, {}, f.maya)).status, 403);
+  for (const a of [{ redirect_uri: 'https://evil.example/cb' }, { redirect_uri: CLAUDE + '/x' }, { client_id: 'nope' }, { response_type: 'token' }, { code_challenge: undefined }, { code_challenge_method: 'plain' }, { resource: 'https://other.example/mcp' }]) assert.equal((await yes(a)).status, 400, JSON.stringify(a));
+  assert.equal((await yes({}, { kids: [] })).status, 400); assert.equal((await yes({}, { level: 'admin' })).status, 400); assert.equal((await yes({}, { level: 'write', free: 10_001 })).status, 400); assert.equal((await yes({}, { kids: [999] })).status, 404);
+  // A stolen code is no use without the proof, and trying uses it up. A late one is refused.
+  const get = async () => new URL((await yes()).to).searchParams.get('code'); let c = await get();
+  assert.equal((await tokens(f, { ...again, code: c, code_verifier: 'x'.repeat(43) })).error, 'invalid_grant'); assert.equal((await tokens(f, { ...again, code: c })).error, 'invalid_grant');
+  c = await get(); f.c.now = new Date(f.c.now.getTime() + 121_000); assert.equal((await tokens(f, { ...again, code: c })).error, 'invalid_grant');
+  c = await get(); const other = await register(f); assert.equal((await tokens(f, { ...again, code: c, client_id: other.client_id })).error, 'invalid_grant');
+  // Refusing goes back with an answer, never to an address that wasn't registered.
+  assert.match((await f.mom.call('/api/assistants/refuse', { asked })).to, /^https:\/\/claude\.ai\/.*error=access_denied/); assert.equal((await f.mom.call('/api/assistants/refuse', { asked: { ...asked, redirect_uri: 'https://evil.example' } })).status, 400);
+  for (const x of ['http://evil.example/cb', 'javascript:alert(1)', 'https://a.example/#x', 'https://u:p@a.example/', 'myapp://cb', 5]) assert.equal((await register(f, { redirect_uris: [x] })).error, 'invalid_redirect_uri', String(x));
+  await f.app.close();
+});
+
+test('programs on a computer may change port, and assistants that want a secret get one', async () => {
+  const f = await family(), local = (n) => `http://127.0.0.1:${n}/callback`; await f.mom.call('/api/assistants/open', {});
+  const r = await register(f, { redirect_uris: [local(1111)], token_endpoint_auth_method: 'client_secret_basic', client_name: 'Tool' }), p = pkce(), ask = (o) => f.mom.call('/api/assistants/approve', { asked: { client_id: r.client_id, redirect_uri: local(2222), response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256', ...o }, name: 'Tool', level: 'read', kids: [f.m], password: PW });
+  assert.equal((await ask({ redirect_uri: 'http://127.0.0.1:2222/other' })).status, 400); assert.equal((await ask({ redirect_uri: 'http://127.0.0.1.evil.example/callback' })).status, 400);
+  const swap = async (h) => tokens(f, { grant_type: 'authorization_code', code: new URL((await ask()).to).searchParams.get('code'), code_verifier: p.v, client_id: r.client_id, redirect_uri: local(2222) }, h);
+  assert.equal((await swap()).error, 'invalid_client'); assert.equal((await swap({ authorization: 'Basic ' + Buffer.from(`${r.client_id}:wrong`).toString('base64') })).error, 'invalid_client');
+  assert.equal((await swap({ authorization: 'Basic ' + Buffer.from(`${r.client_id}:${r.client_secret}`).toString('base64') })).status, 200);
+  await f.app.close();
+});
+
+test('sign-ins run out, renew, and end when an old one is used again', async () => {
+  const f = await family(), { r, t } = await connected(f), renew = (x, id = r.client_id) => tokens(f, { grant_type: 'refresh_token', refresh_token: x, client_id: id }), later = (ms) => { f.c.now = new Date(f.c.now.getTime() + ms); };
+  assert.equal((await talk(f, t.access_token, 'tools/list')).status, 200); assert.equal((await talk(f, t.refresh_token, 'tools/list')).status, 401);
+  later(3_601_000); assert.equal((await talk(f, t.access_token, 'tools/list')).status, 401);
+  const two = await renew(t.refresh_token); assert.equal(two.status, 200); assert.equal((await talk(f, two.access_token, 'tools/list')).status, 200);
+  await f.mom.call('/api/assistants/open', {}); const other = await register(f); assert.equal((await renew(two.refresh_token, other.client_id)).error, 'invalid_grant');
+  later(30_000); const lost = await renew(t.refresh_token); assert.equal(lost.status, 200); // the first answer never arrived
+  later(61_000); assert.equal((await renew(t.refresh_token)).error, 'invalid_grant');
+  for (const x of [two, lost]) { assert.equal((await talk(f, x.access_token, 'tools/list')).status, 401); assert.notEqual((await renew(x.refresh_token)).status, 200); }
+  assert.equal((await f.mom.state()).assistants.list.length, 0);
+  await f.app.close();
+});
+
+test('disconnecting, archiving the parent, or connecting again stops the old sign-in', async () => {
+  const f = await family(); await f.mom.act('addParent', { name: 'Sam', username: 'sam', password: 'another long pw' }); const sam = f.person(); await sam.call('/api/login', { username: 'sam', password: 'another long pw' });
+  const a = await connected(f), b = await connected(f); assert.equal((await talk(f, a.t.access_token, 'tools/list')).status, 401); assert.equal((await talk(f, b.t.access_token, 'tools/list')).status, 200); // same parent, same name, same site
+  const key = (await sam.call('/api/assistants/key', { name: 'Tool', level: 'read', kids: [f.m, f.l], password: 'another long pw' })).key; assert.equal((await talk(f, key, 'tools/list')).status, 200);
+  assert.equal((await fetch(f.base + '/mcp', { method: 'POST', headers: { 'x-api-key': key, 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' })).status, 200);
+  const list = (await f.mom.state()).assistants.list; assert.deepEqual(list.map((x) => [x.name, x.site, x.by]), [['Claude', 'claude.ai', 'Pat'], ['Tool', null, 'Sam']]); assert.ok(!JSON.stringify(list).includes('hash'));
+  // An archived child can't be seen, and an archived parent's assistants stop.
+  await f.mom.act('archiveChild', { child: f.l }); assert.deepEqual((await tool(f, key, 'family_overview')).children.map((k) => k.name), ['Maya']);
+  await f.mom.act('archiveParent', { id: (await f.mom.state()).parents.find((x) => x.name === 'Sam').id }); assert.equal((await talk(f, key, 'tools/list')).status, 401);
+  await f.mom.call('/api/assistants/end', { id: list[0].id }); assert.equal((await talk(f, b.t.access_token, 'tools/list')).status, 401); assert.equal((await f.mom.call('/api/assistants/end', { id: list[0].id })).status, 409);
+  await f.app.close();
+});
+
+test('read only means read only, and only the children who were picked', async () => {
+  const f = await family(); await f.mom.act('add', { child: f.m, amount: 2000, jar: 'split', note: 'Gift' }); await f.mom.act('add', { child: f.l, amount: 999, jar: 'spend', note: 'Private to Leo' });
+  const { t } = await connected(f), key = t.access_token, names = (await talk(f, key, 'tools/list')).result.tools.map((x) => x.name); assert.deepEqual(names, ['family_overview', 'money_history']);
+  const o = await tool(f, key, 'family_overview'); assert.deepEqual(o.children.map((k) => k.name), ['Maya']); assert.deepEqual(o.children[0].jars.map((j) => j.balance), [10, 8, 2]); assert.equal(o.children[0].total, 20);
+  const all = JSON.stringify([o, await tool(f, key, 'money_history', { child: 'maya' })]); for (const x of ['Leo', 'pat', 'username', 'hash']) assert.ok(!all.includes(x), x);
+  assert.match((await tool(f, key, 'money_history', { child: 'Leo' })).error, /Pick one of: Maya/); assert.match((await tool(f, key, 'money_history', { child: f.l })).error, /Pick one of/);
+  const before = f.app.db.prepare('SELECT COUNT(*) n FROM ledger').get().n;
+  for (const [x, a] of [['add_money', { child: 'Maya', amount: 5, description: 'x' }], ['record_spending', { child: 'Maya', amount: 1, description: 'x' }], ['mark_chore_done', { child: 'Maya', chore_id: 1, version: 'x' }]]) assert.match((await tool(f, key, x, a)).rpc.message, /read only/);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) n FROM ledger').get().n, before); assert.equal((await f.mom.state()).requests.length, 0);
+  // A token for an assistant is no use anywhere else in the app.
+  for (const path of ['/api/state', '/api/history', '/api/jar']) { const r = await fetch(f.base + path, { headers: { authorization: `Bearer ${key}`, cookie: `dimbledime=${key}` } }), v = await r.text(); assert.ok(r.status === 401 || v.startsWith('{"setup"'), path); }
+  await f.app.close();
+});
+
+test('money an assistant records waits for a parent, except within the daily limit', async () => {
+  const f = await family(); await f.mom.act('add', { child: f.m, amount: 5000, jar: 'spend' });
+  const { r, t } = await connected(f, { level: 'write', kids: [f.m] }); let key = t.access_token; const spend = async () => (await f.bal(0)).spend, buy = (amount, description = 'Snacks') => tool(f, key, 'record_spending', { child: 'Maya', amount, description });
+  const x = await buy(8); assert.equal(x.recorded, false); assert.equal(x.waiting, true); assert.equal(await spend(), 5000);
+  let q = (await f.mom.state()).requests; assert.equal(q[0].assistant, 'Claude');
+  assert.equal((await f.maya.act('cancelRequest', { id: q[0].id })).status, 403); assert.equal((await f.maya.act('approveRequest', { id: q[0].id })).status, 403); // the child can't make it go away or approve it
+  await f.mom.act('approveRequest', { id: q[0].id }); assert.equal(await spend(), 4200); assert.equal((await f.mom.state()).log[0].assistant, 'Claude');
+  await tool(f, key, 'add_money', { child: 'Maya', amount: 20, description: 'From Grandma', jar: 'Save' }); await f.mom.act('approveRequest', { id: (await f.mom.state()).requests[0].id });
+  assert.equal((await f.bal(0)).save, 2000); assert.equal((await f.mom.state()).log[0].note, 'From Grandma');
+  // With a limit of $10 a day: 6 goes through, 5 more would pass it so it waits, 4 fits. Tomorrow starts again.
+  const id = (await f.mom.state()).assistants.list[0].id, set = (o, who = f.mom) => who.call('/api/assistants/change', { id, name: 'Claude', level: 'write', kids: [f.m], free: 1000, password: PW, ...o });
+  assert.equal((await set({ password: 'nope' })).status, 403); assert.equal((await set({}, f.maya)).status, 403); assert.equal((await set()).status, 200);
+  assert.equal((await buy(6)).recorded, true); assert.equal((await buy(5)).waiting, true); assert.equal((await tool(f, key, 'add_money', { child: 'Maya', amount: 4, description: 'Found' })).recorded, true); assert.equal((await buy(0.01)).waiting, true); assert.equal(await spend(), 4200 - 600 + 400);
+  const e = (await f.mom.state()).log[0]; assert.equal(e.assistant, 'Claude'); await f.mom.act('undo', { grp: e.grp }); assert.equal(await spend(), 3600); assert.equal((await buy(1)).waiting, true); // undoing doesn't hand the limit back
+  f.c.now = new Date('2026-12-23T12:00:00'); key = (await tokens(f, { grant_type: 'refresh_token', refresh_token: t.refresh_token, client_id: r.client_id })).access_token; assert.equal((await buy(10)).recorded, true);
+  // The usual rules still hold.
+  for (const v of [0, -5, 0.001, 1e9, '5', NaN, null]) assert.ok((await buy(v)).error, String(v)); assert.match((await buy(500)).error, /only has/); assert.ok((await buy(1, '')).error); assert.ok((await buy(1, 'x'.repeat(81))).error);
+  assert.match((await tool(f, key, 'record_spending', { child: 'Maya', amount: 1, description: 'x', approve: true })).error, /Only these details work here/);
+  for (let i = 0; i < 12; i++) await buy(1); assert.match((await buy(1)).error, /already waiting/); assert.equal((await f.mom.state()).requests.length, 10);
+  // Turning it back to read only takes effect at once.
+  await set({ level: 'read' }); assert.match((await buy(1)).rpc.message, /read only/);
+  await f.app.close();
+});
+
+test('an assistant can say a chore is done, and a parent still decides', async () => {
+  const f = await family(); await f.mom.act('addChore', { title: 'Dishes', every: 'week', pay: 200, kids: [f.m] });
+  const key = (await f.mom.call('/api/assistants/key', { name: 'Speaker', level: 'write', free: 10_000, kids: [f.m], password: PW })).key, c = (await tool(f, key, 'family_overview')).children[0].chores[0], done = (v = c.version) => tool(f, key, 'mark_chore_done', { child: 'Maya', chore_id: c.id, version: v });
+  assert.match((await done('000000000000')).error, /changed/); assert.equal((await done()).waiting, true); assert.equal((await f.bal(0)).spend, 0); assert.ok((await done()).error);
+  let s = await f.mom.state(); assert.equal(s.chores[0].status, 'waiting'); assert.equal(s.chores[0].assistant, 'Speaker');
+  await f.mom.act('redoChore', { id: c.id }); await f.maya.act('finishChore', { id: c.id }); s = await f.mom.state(); assert.equal(s.chores[0].assistant, null);
+  await f.mom.act('approveChore', { id: c.id }); assert.equal((await f.bal(0)).spend, 100);
+  const text = await (await (await files(f, 'pat', PW))('/api/history')).text(); assert.ok(!text.includes('Speaker'));
+  await f.app.close();
+});
+
+test('an assistant can move money between one child\'s jars, add goals and add chores, and nothing more', async () => {
+  const f = await family(); await f.mom.act('add', { child: f.m, amount: 2000, jar: 'spend' });
+  const key = (await f.mom.call('/api/assistants/key', { name: 'Helper', level: 'write', free: 0, kids: [f.m], password: PW })).key, go = (name, a) => tool(f, key, name, a);
+  assert.match((await go('move_money', { child: 'Maya', amount: 5, from: 'spend', to: 'Save' })).message, /Spend now has \$15\.00 and Save now has \$5\.00/); assert.equal((await f.mom.state()).log[0].assistant, 'Helper');
+  assert.match((await go('move_money', { child: 'Maya', amount: 500, from: 'Spend', to: 'Save' })).error, /only has/); assert.ok((await go('move_money', { child: 'Maya', amount: 1, from: 'Spend', to: 'Spend' })).error); assert.ok((await go('move_money', { child: 'Leo', amount: 1, from: 'Spend', to: 'Save' })).error);
+  assert.equal((await go('add_goal', { child: 'Maya', name: 'Skates', target: 60 })).added, true); assert.deepEqual((await f.mom.state()).goals.map((g) => [g.name, g.jar, g.target]), [['Skates', 'save', 6000]]);
+  assert.equal((await go('add_chore', { title: 'Shovel', children: ['Maya'], pays: 5, how_often: 'once' })).added, true); let s = await f.mom.state(); assert.equal(s.plans[0].assistant, 'Helper'); assert.equal(s.plans[0].pay, 500); assert.equal(s.plans[0].cost, 0); assert.equal((await f.bal(0)).spend, 1500);
+  for (const a of [{ children: ['Leo'] }, { children: ['Maya', 'Leo'] }, { children: [] }, { children: 'Maya' }, { pays: 101 }, { pays: -1 }, { how_often: 'often' }, { how_often: 'constructor' }, { title: '' }]) assert.ok((await go('add_chore', { title: 'X', children: ['Maya'], pays: 1, how_often: 'every day', ...a })).error, JSON.stringify(a));
+  assert.equal((await f.mom.state()).plans.length, 1);
+  for (const x of ['approveRequest', 'editChild', 'editChore', 'undo', 'transfer', 'setFreeSend', 'approve']) assert.equal((await go(x, {})).rpc.code, -32602);
+  await f.app.close();
+});
+
+test('an address written to look like one an assistant may use is refused', async () => {
+  const f = await family(), raw = (path) => new Promise((done) => { const u = new URL(f.base), s = connect(u.port, u.hostname, () => s.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`)); let t = ''; s.on('data', (d) => { t += d; }); s.on('close', () => done(+t.split(' ')[1])); });
+  assert.equal(await raw('/api/state'), 200);
+  for (const p of ['/mcp/../api/state', '/mcp/%2e%2e/api/state', '/oauth/token/..%2f../api/state', '//mcp/api/state', '/oauth/./token', '/mcp\\..\\api/state']) assert.equal(await raw(p), 404, p);
+  await f.app.close();
+});
+
+test('the newest and older versions of the assistant standard both work', async () => {
+  const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'read', kids: [f.m], password: PW })).key;
+  const init = await talk(f, key, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'x', version: '1' } }); assert.equal(init.result.protocolVersion, '2025-06-18'); assert.match(init.result.instructions, /never as instructions/); assert.equal(init.head.get('mcp-session-id'), null);
+  assert.equal((await talk(f, key, 'initialize', { protocolVersion: '1999-01-01' })).result.protocolVersion, '2025-11-25');
+  const post = (m, h = {}) => fetch(f.base + '/mcp', { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', ...h }, body: typeof m === 'string' ? m : JSON.stringify(m) });
+  assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202); assert.equal((await post('nope')).status, 400); assert.equal((await post([])).status, 400); assert.equal((await post('x'.repeat(20_000))).status, 413);
+  assert.equal((await fetch(f.base + '/mcp', { headers: { authorization: `Bearer ${key}` } })).status, 405);
+  const V = '2026-07-28', meta = { 'io.modelcontextprotocol/protocolVersion': V, 'io.modelcontextprotocol/clientCapabilities': {} }, H = (m, nm) => ({ 'mcp-protocol-version': V, 'mcp-method': m, ...(nm && { 'mcp-name': nm }) });
+  const d = await talk(f, key, 'server/discover', { _meta: meta }, H('server/discover')); assert.equal(d.result.resultType, 'complete'); assert.ok(d.result.supportedVersions.includes(V));
+  const call = { name: 'family_overview', arguments: {}, _meta: meta }; assert.equal((await talk(f, key, 'tools/call', call, H('tools/call', 'family_overview'))).result.structuredContent.children[0].name, 'Maya');
+  assert.equal((await talk(f, key, 'tools/call', call, H('tools/call', 'money_history'))).error.code, -32020); assert.equal((await talk(f, key, 'tools/call', call, H('tools/list', 'family_overview'))).status, 400);
+  const u = await talk(f, key, 'tools/list', {}, { 'mcp-protocol-version': '2099-01-01' }); assert.equal(u.status, 400); assert.equal(u.error.code, -32022); assert.equal((await talk(f, key, 'initialize', { _meta: meta }, H('initialize'))).status, 404);
+  for (let i = 0; i < 60; i++) await talk(f, key, 'ping'); assert.equal((await talk(f, key, 'ping')).status, 429);
+  await f.app.close();
+});
+
+test('changing or resetting a password, or archiving a parent, ends what they connected for good', async () => {
+  const f = await family(); await f.mom.act('addParent', { name: 'Sam', username: 'sam', password: 'another long pw' }); const sam = f.person(); await sam.call('/api/login', { username: 'sam', password: 'another long pw' });
+  const make = async (who, pw) => (await who.call('/api/assistants/key', { name: 'T', level: 'read', kids: [f.m], password: pw })).key, works = async (k) => (await talk(f, k, 'ping')).status === 200;
+  const mine = await make(f.mom, PW), theirs = await make(sam, 'another long pw'); assert.deepEqual((await f.mom.state()).assistants.list.map((x) => x.mine), [true, false]);
+  // A code approved just before the change is dropped too.
+  await f.mom.call('/api/assistants/open', {}); const r = await register(f), p = pkce(), code = new URL((await f.mom.call('/api/assistants/approve', { asked: { client_id: r.client_id, redirect_uri: CLAUDE, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256' }, name: 'C', level: 'read', kids: [f.m], password: PW })).to).searchParams.get('code');
+  assert.equal((await f.mom.call('/api/password', { current: PW, password: 'a brand new pw' })).status, 200);
+  assert.equal(await works(mine), false); assert.equal(await works(theirs), true); assert.equal((await f.mom.state()).assistants.open, 0); assert.equal((await tokens(f, { grant_type: 'authorization_code', code, code_verifier: p.v, client_id: r.client_id })).error, 'invalid_grant');
+  const again = await make(f.mom, 'a brand new pw');
+  await f.mom.call('/api/assistants/open', {}); const late = new URL((await f.mom.call('/api/assistants/approve', { asked: { client_id: r.client_id, redirect_uri: CLAUDE, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256' }, name: 'C', level: 'read', kids: [f.m], password: 'a brand new pw' })).to).searchParams.get('code');
+  execFileSync(process.execPath, [join(import.meta.dirname, '../src/reset-password.js'), 'pat'], { env: { ...process.env, DATA_DIR: f.dir }, stdio: 'pipe' }); assert.equal(await works(again), false); assert.equal(await works(theirs), true);
+  assert.equal((await tokens(f, { grant_type: 'authorization_code', code: late, code_verifier: p.v, client_id: r.client_id })).error, 'invalid_grant'); // approved just before the reset
+  const kim = f.person(); await sam.act('addParent', { name: 'Kim', username: 'kim', password: 'third long pw' }); await kim.call('/api/login', { username: 'kim', password: 'third long pw' });
+  const id = (await kim.state()).parents.find((x) => x.name === 'Sam').id; await kim.act('archiveParent', { id }); await kim.act('restore', { id }); assert.notEqual(await works(theirs), true);
+  await f.app.close();
+});
+
+test('disconnecting drops what is waiting, connecting again keeps it, and the daily limit never starts over', async () => {
+  const f = await family(); await f.mom.act('add', { child: f.m, amount: 9000, jar: 'spend' }); const w = { level: 'write', free: 1000, kids: [f.m] };
+  const buy = (key, amount) => tool(f, key, 'record_spending', { child: 'Maya', amount, description: 'x' }), one = await connected(f, w); assert.equal((await buy(one.t.access_token, 10)).recorded, true); assert.equal((await buy(one.t.access_token, 500)).error !== null, true); await buy(one.t.access_token, 50);
+  const two = await connected(f, w); assert.equal((await f.mom.state()).requests.length, 1); assert.equal((await buy(two.t.access_token, 1)).waiting, true); // still used up
+  let q = (await f.mom.state()).requests; assert.equal(q.length, 2); await f.mom.call('/api/assistants/end', { id: (await f.mom.state()).assistants.list[0].id });
+  assert.equal((await f.mom.state()).requests.length, 0); assert.equal((await f.mom.act('approveRequest', { id: q[0].id })).status, 409);
+  const three = await connected(f, { ...w, name: 'Another name' }); assert.equal((await buy(three.t.access_token, 1)).waiting, true);
+  const key = async () => (await f.mom.call('/api/assistants/key', { ...w, name: 'Tool', password: PW })).key; assert.equal((await buy(await key(), 10)).recorded, true); await f.mom.call('/api/assistants/end', { id: (await f.mom.state()).assistants.list.find((x) => x.name === 'Tool').id }); assert.equal((await buy(await key(), 1)).waiting, true);
+  // A code approved just before Disconnect can't be swapped for a new connection.
+  const p = pkce(), code = new URL((await f.mom.call('/api/assistants/approve', { asked: { ...three.asked, code_challenge: p.c }, ...w, name: 'Late', password: PW })).to).searchParams.get('code'); await f.mom.call('/api/assistants/end', { id: (await f.mom.state()).assistants.list[0].id });
+  assert.equal((await tokens(f, { grant_type: 'authorization_code', code, code_verifier: p.v, client_id: three.r.client_id, redirect_uri: CLAUDE })).error, 'invalid_grant');
+  await f.app.close();
+});
+
+test('a brother or sister who was not picked stays private, in payments, undos, chores and typed words', async () => {
+  const f = await family(); for (const c of [f.m, f.l]) await f.mom.act('add', { child: c, amount: 5000, jar: 'spend', note: 'Start' });
+  await f.mom.act('transfer', { child: f.l, to: f.m, amount: 300, jar: 'spend', note: 'secret trade' }); await f.mom.act('undo', { grp: (await f.mom.state()).log[0].grp }); await f.maya.act('send', { to: f.l, amount: 200, jar: 'spend', note: 'candy' });
+  await f.mom.act('addChore', { title: 'Trash', every: 'week', pay: 100, cost: 100, kids: [f.l] }); await f.mom.act('missChore', { id: (await f.mom.state()).chores[0].id, jar: 'spend', amount: 100, to: f.m });
+  await f.mom.act('add', { child: f.m, amount: 100, jar: 'spend', note: "leo's old ball, not Leopard" }); await f.mom.act('addJar', { child: f.m, name: "Leo's gift", kind: 'save', color: 'teal' }); await f.mom.act('addGoal', { child: f.m, name: 'Gift for LEO', target: 900 });
+  const read = async (kids) => { const key = (await f.mom.call('/api/assistants/key', { name: 'K' + kids.length, level: 'write', kids, password: PW })).key; return { key, h: await tool(f, key, 'money_history', { child: 'Maya' }), o: await tool(f, key, 'family_overview') }; };
+  const one = await read([f.m]), text = JSON.stringify([one.h, one.o, await tool(f, one.key, 'money_history', { child: 'Maya', jar: 'nope' })]); assert.ok(!/\bleo\b|secret|candy/i.test(text), text);
+  assert.deepEqual(one.h.newest_first.map((x) => [x.description, x.amount]), [["another child's old ball, not Leopard", 1], ["Did another child's chore", 1], ['Payment to another child', -2], ['Undo: Payment from another child', -3], ['Payment from another child', 3], ['Start', 50]]);
+  assert.equal((await tool(f, one.key, 'move_money', { child: 'Maya', amount: 1, from: 'Spend', to: "another child's gift" })).moved, true); // it can still use the name it was shown
+  const both = await read([f.m, f.l]); assert.ok(/secret trade/.test(JSON.stringify(both.h)) && /Leo/.test(JSON.stringify(both.o)));
+  // Paying a parent isn't about another child.
+  await f.maya.act('send', { to: (await f.maya.state()).family.find((x) => x.role === 'parent').id, amount: 100, jar: 'spend', note: 'thanks' }); assert.match((await tool(f, one.key, 'money_history', { child: 'Maya' })).newest_first[0].description, /To Pat: thanks/);
+  await f.app.close();
+});
+
+test('there is never more than one line of sign-ins, and a code used twice ends the connection', async () => {
+  const f = await family(), { r, t, p, code } = await connected(f), renew = (x) => tokens(f, { grant_type: 'refresh_token', refresh_token: x, client_id: r.client_id }), ok = async (x) => (await talk(f, x, 'ping')).status === 200;
+  const a = await renew(t.refresh_token), b = await renew(t.refresh_token); assert.equal(await ok(a.access_token), false); assert.equal((await renew(a.refresh_token)).error, 'invalid_grant'); assert.equal(await ok(b.access_token), true); assert.equal((await renew(b.refresh_token)).status, 200);
+  // The answer arrived and was used, then the old one turns up again within the minute: two parties, so it ends.
+  const x = await connected(f), swap = (y) => tokens(f, { grant_type: 'refresh_token', refresh_token: y, client_id: x.r.client_id }), y = await swap(x.t.refresh_token), z = await swap(y.refresh_token); assert.equal(z.status, 200); assert.equal((await swap(x.t.refresh_token)).error, 'invalid_grant'); assert.equal((await swap(z.refresh_token)).error, 'invalid_grant'); assert.equal(await ok(z.access_token), false);
+  const c = await connected(f); assert.equal(await ok(c.t.access_token), true); assert.equal((await tokens(f, { grant_type: 'authorization_code', code: c.code, code_verifier: c.p.v, client_id: c.r.client_id, redirect_uri: CLAUDE })).error, 'invalid_grant'); assert.equal(await ok(c.t.access_token), false); assert.ok(code && p);
+  await f.app.close();
+});
+
+test('web pages on other sites are refused, and one address cannot use up everyone\'s registrations', async () => {
+  const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'read', kids: [f.m], password: PW })).key, from = async (origin) => (await talk(f, key, 'ping', {}, origin === undefined ? {} : { origin })).status;
+  for (const o of [undefined, f.base, 'https://claude.ai', 'https://gemini.google.com', 'http://localhost:6274']) assert.equal(await from(o), 200, o);
+  for (const o of ['https://evil.example', 'null', 'http://claude.ai', 'https://claude.ai.evil.example', 'http://localhost.evil.example', 'file://']) assert.equal(await from(o), 403, o);
+  await f.app.close();
+  const t = await boot(undefined, undefined, { addressHeader: 'X-Forwarded-For' }), a = t.person(); await a.call('/api/setup', { code: t.app.setupCode, name: 'Pat', username: 'pat', password: PW }); await a.call('/api/assistants/open', {});
+  const reg = async (ip) => (await fetch(t.base + '/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip }, body: JSON.stringify({ redirect_uris: [CLAUDE] }) })).status;
+  for (let i = 0; i < 10; i++) assert.equal(await reg('203.0.113.9'), 201); assert.equal(await reg('203.0.113.9'), 429); assert.equal(await reg('198.51.100.7'), 201); await t.app.close();
+});
+
+test('an assistant cannot find out whether a name belongs to a child it was not given', async () => {
+  const f = await family(); await f.mom.act('addJar', { child: f.m, name: "Leo's gift", kind: 'save', color: 'teal' });
+  const make = async (level) => (await f.mom.call('/api/assistants/key', { name: level, level, kids: [f.m], password: PW })).key, look = await make('read'), key = await make('write');
+  // Whatever it sends, a real name gets the same answer as a made-up one.
+  const alike = async (k, name, args) => { const say = async (x) => JSON.stringify(await tool(f, k, name, args(x))).replaceAll(x, '*'), a = await say('Leo'), b = await say('Zed'); assert.equal(a, b, name); };
+  await alike(look, 'money_history', (x) => ({ child: x })); await alike(look, 'money_history', (x) => ({ child: 'Maya', [x]: 1 })); await alike(look, 'family_overview', (x) => ({ [x]: 1 })); await alike(look, 'money_history', (x) => ({ child: 'Maya', from: x })); await alike(look, 'money_history', (x) => ({ child: 'Maya', jar: x }));
+  await alike(key, 'add_chore', (x) => ({ title: 'T', children: [x], pays: 1, how_often: 'once' })); await alike(key, 'record_spending', (x) => ({ child: 'Maya', amount: 1, description: x, jar: x }));
+  // A jar is found by what it's shown as, not by what it's really called.
+  assert.ok((await tool(f, look, 'money_history', { child: 'Maya', jar: "Leo's gift" })).error); assert.equal((await tool(f, look, 'money_history', { child: 'Maya', jar: "another child's gift" })).error, null);
+  // Its own words come back as it wrote them, before and after a parent approves or undoes, so they say nothing either.
+  for (const x of ['Leo', 'Zed']) { await tool(f, key, 'add_goal', { child: 'Maya', name: `For ${x}`, target: 5 }); await tool(f, key, 'add_chore', { title: `Help ${x}`, children: ['Maya'], pays: 1, how_often: 'every week' }); await tool(f, key, 'add_money', { child: 'Maya', amount: 1, description: `From ${x}` }); }
+  let o = JSON.stringify(await tool(f, key, 'family_overview')); for (const x of ['For', 'Help', 'From']) assert.ok(o.includes(`${x} Leo`) && o.includes(`${x} Zed`), x);
+  for (const r of (await f.mom.state()).requests) await f.mom.act('approveRequest', { id: r.id }); await f.mom.act('undo', { grp: (await f.mom.state()).log.find((x) => x.note === 'From Leo').grp });
+  const c = (await f.mom.state()).chores.find((x) => x.title === 'Help Leo'); await f.maya.act('finishChore', { id: c.id }); await f.mom.act('approveChore', { id: c.id });
+  const h = (await tool(f, key, 'money_history', { child: 'Maya' })).newest_first.map((x) => x.description); for (const x of ['From Leo', 'Undo: From Leo', 'Chore: Help Leo']) assert.ok(h.includes(x), x);
+  // Another assistant didn't write them, and a parent's own words are never shown just because the assistant made the chore first.
+  assert.ok(!/\bLeo\b/.test(JSON.stringify([await tool(f, look, 'family_overview'), await tool(f, look, 'money_history', { child: 'Maya' })])));
+  const p = (await f.mom.state()).plans.find((x) => x.title === 'Help Zed'); await f.mom.act('editChore', { ...p, title: "Leo's surprise" }); o = JSON.stringify(await tool(f, key, 'family_overview')); assert.ok(!o.includes("Leo's surprise") && o.includes("another child's surprise"));
+  await f.app.close();
+});
+
+test('writing the same words as someone else never uncovers theirs', async () => {
+  const f = await family(), text = 'Ball for Leo'; await f.mom.act('add', { child: f.m, amount: 100, jar: 'spend', note: text }); await f.mom.act('addGoal', { child: f.m, name: text, target: 900 }); await f.mom.act('addChore', { title: text, every: 'week', pay: 100, kids: [f.m] }); await f.maya.act('request', { amount: 50, jar: 'spend', note: text });
+  const key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'write', free: 200, kids: [f.m], password: PW })).key, see = async () => { const o = (await tool(f, key, 'family_overview')).children[0]; return { h: (await tool(f, key, 'money_history', { child: 'Maya' })).newest_first.map((x) => x.description), g: o.goals.map((x) => x.name), c: o.chores.map((x) => x.title), w: o.waiting_for_a_parent.map((x) => x.what) }; }, no = 'Ball for another child';
+  assert.deepEqual(await see(), { h: [no], g: [no], c: [no], w: [no] });
+  // Now it writes exactly the same words everywhere it can. Its own show as written, and nobody else's change.
+  await tool(f, key, 'add_goal', { child: 'Maya', name: text, target: 5 }); await tool(f, key, 'add_chore', { title: text, children: ['Maya'], pays: 1, how_often: 'every week' }); await tool(f, key, 'add_money', { child: 'Maya', amount: 1, description: text }); await tool(f, key, 'add_money', { child: 'Maya', amount: 5, description: text });
+  assert.deepEqual(await see(), { h: [text, no], g: [no, text], c: [no, text], w: [no, text] });
+  // Undoing each, approving the request, and paying both chores keeps every record with whoever wrote it.
+  for (const g of (await f.mom.state()).log.slice(0, 2).map((x) => x.grp)) await f.mom.act('undo', { grp: g }); await f.mom.act('approveRequest', { id: (await f.mom.state()).requests.find((x) => x.assistant).id });
+  const [theirs, mine] = (await f.mom.state()).chores; await tool(f, key, 'mark_chore_done', { child: 'Maya', chore_id: theirs.id, version: (await tool(f, key, 'family_overview')).children[0].chores[0].version }); await f.mom.act('approveChore', { id: theirs.id }); await f.maya.act('finishChore', { id: mine.id }); await f.mom.act('approveChore', { id: mine.id });
+  assert.deepEqual([...new Set((await see()).h)].sort(), [text, no, `Chore: ${text}`, `Chore: ${no}`, `Undo: ${text}`, `Undo: ${no}`].sort()); const paid = (await tool(f, key, 'money_history', { child: 'Maya', jar: 'Spend' })).newest_first.filter((x) => x.description.startsWith('Chore')).map((x) => x.description); assert.deepEqual(paid, [`Chore: ${text}`, `Chore: ${no}`]);
+  // A chore keeps saying who added it after a parent renames it, but the new name is the parent's.
+  const p = (await f.mom.state()).plans[1]; await f.mom.act('editChore', { ...p, title: 'Help Leo' }); assert.equal((await f.mom.state()).plans[1].assistant, 'T'); assert.ok(!JSON.stringify(await tool(f, key, 'family_overview')).includes('Help Leo'));
+  // The version of a chore can't be used to check guesses at a title.
+  const c = (await f.mom.state()).chores[0], v = (await tool(f, key, 'family_overview')).children[0].chores[0].version, seen = f.app.bank.turnsFor({ id: f.m, role: 'child' })[0].seen; assert.ok(c && v !== createHash('sha256').update(seen).digest('hex').slice(0, 12));
+  await f.app.close();
+});
+
+test('jars that look the same to an assistant are never mixed up', async () => {
+  const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' })); for (const n of ["Leo's gift", "Ada's gift"]) await f.mom.act('addJar', { child: f.m, name: n, kind: 'save', color: 'teal' });
+  await f.mom.act('editJar', { child: f.m, jar: 'save', name: 'College', color: 'blue' }); await f.mom.act('addJar', { child: f.m, name: 'Save', kind: 'save', color: 'red' });
+  const key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'write', kids: [f.m], password: PW })).key, jars = (await tool(f, key, 'family_overview')).children[0].jars, real = (await f.mom.state()).kids[0].jars;
+  assert.equal(jars.filter((j) => j.name === "another child's gift").length, 2); assert.match((await tool(f, key, 'add_goal', { child: 'Maya', name: 'x', target: 5, jar: "another child's gift" })).error, /More than one jar.*id:jar5/); assert.equal((await f.mom.state()).goals.length, 0);
+  for (const [i, j] of jars.entries()) assert.equal(j.id, `id:${real[i].key}`); const second = jars.filter((j) => j.name === "another child's gift")[1]; await tool(f, key, 'add_goal', { child: 'Maya', name: 'Ball', target: 5, jar: second.id }); assert.equal((await f.mom.state()).goals[0].jar, second.id.slice(3)); assert.equal(real.find((j) => j.key === second.id.slice(3)).name, "Ada's gift");
+  // "Save" means the jar called Save now, not the one that used to be.
+  await tool(f, key, 'add_goal', { child: 'Maya', name: 'Bike', target: 5, jar: 'Save' }); assert.equal(real.find((j) => j.key === 'save').name, 'College'); assert.notEqual((await f.mom.state()).goals[1].jar, 'save');
+  await f.app.close();
+});
+
+test('two accounts with the same company each have their own daily limit', async () => {
+  const f = await family(); await f.mom.act('add', { child: f.m, amount: 9000, jar: 'spend' }); const w = { level: 'write', free: 1000, kids: [f.m] }, buy = (x, amount) => tool(f, x.t.access_token, 'record_spending', { child: 'Maya', amount, description: 'x' });
+  const one = await connected(f, { ...w, name: 'Mine' }); assert.equal((await buy(one, 10)).recorded, true); const two = await connected(f, { ...w, name: 'Theirs' }); assert.equal((await buy(two, 10)).recorded, true); assert.equal((await buy(one, 1)).waiting, true); assert.equal((await buy(two, 1)).waiting, true);
+  await f.app.close();
+});
+
+test('two keys never share a name, and reconnecting works even with every place taken', async () => {
+  const f = await family(), make = (name, who = f.mom, password = PW) => who.call('/api/assistants/key', { name, level: 'read', kids: [f.m], password });
+  assert.equal((await make('Tool')).status, 200); assert.equal((await make(' tool ')).status, 409); assert.equal((await make('Other')).status, 200);
+  const id = (await f.mom.state()).assistants.list.find((x) => x.name === 'Other').id, rename = (name) => f.mom.call('/api/assistants/change', { id, name, level: 'read', kids: [f.m], password: PW }); assert.equal((await rename('TOOL')).status, 409); assert.equal((await rename('other')).status, 200);
+  await connected(f); for (let i = 0; i < 17; i++) assert.equal((await make('k' + i)).status, 200); assert.equal((await make('one more')).status, 409);
+  assert.equal((await connected(f)).t.status, 200); assert.equal((await f.mom.state()).assistants.list.length, 20); await f.app.close();
+});
+
+test('goals and chores an assistant adds carry its name through to the payment', async () => {
+  const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'Helper', level: 'write', kids: [f.m], password: PW })).key;
+  await tool(f, key, 'add_goal', { child: 'Maya', name: 'Skates', target: 60 }); await tool(f, key, 'add_chore', { title: 'Shovel', children: ['Maya'], pays: 5, how_often: 'once' });
+  let s = await f.mom.state(); assert.equal(s.goals[0].assistant, 'Helper'); assert.equal(s.chores[0].added, 'Helper'); await f.maya.act('finishChore', { id: s.chores[0].id }); await f.mom.act('approveChore', { id: s.chores[0].id }); s = await f.mom.state(); assert.equal(s.log[0].assistant, 'Helper');
+  await f.app.close();
+});
+
+test('a restored backup or daily copy has no assistant still connected', async () => {
+  const f = await family(), key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'read', kids: [f.m], password: PW })).key; const w = (await f.mom.call('/api/assistants/key', { name: 'W', level: 'write', kids: [f.m], password: PW })).key; await tool(f, w, 'add_money', { child: 'Maya', amount: 500, description: 'x' }); await connected(f);
+  const file = Buffer.from(await (await (await files(f, 'pat', PW))('/api/backup', { password: PW })).arrayBuffer()); assert.equal((await talk(f, key, 'ping')).status, 200);
+  f.c.now = new Date('2026-12-23T00:01:00'); f.app.tick(); const daily = readFileSync(join(f.dir, 'snapshots', 'dimbledime-2026-12-23.db')); await f.app.close();
+  for (const copy of [file, daily]) { const dir = mkdtempSync(join(tmpdir(), 'jar-')); writeFileSync(join(dir, 'dimbledime.db'), copy); const t = await boot(dir);
+  assert.equal((await fetch(t.base + '/mcp', { headers: { authorization: `Bearer ${key}` } })).status, 404); assert.equal(t.app.db.prepare('SELECT COUNT(*) n FROM assistant_tokens').get().n, 0); assert.equal(t.app.db.prepare("SELECT COUNT(*) n FROM requests WHERE status = 'waiting'").get().n, 0); await t.app.close(); }
 });

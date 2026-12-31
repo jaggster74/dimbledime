@@ -4,6 +4,24 @@ What changed in each version of Dimbledime, newest first. Dates are when the ver
 
 The version you have is at the bottom of **Settings** in the app. In versions before 0.6.0, open `package.json` in your Dimbledime folder and look for `version`. To get a newer one, follow [Update](docs/care.md#update).
 
+## 0.10.0 (2026-12-31)
+
+**New**
+
+- **Connect an AI assistant,** such as Claude, Grok, Gemini or ChatGPT, and ask it about the jars. It's off until a parent turns it on, in **Settings**.
+- For each one you choose which children it can see, and **Read only** or **Read and write**.
+- Money an assistant records waits for a parent's OK, except within a daily limit you can set. No assistant can approve anything or change allowances, limits or existing chores.
+- What an assistant does is labeled with its name, in **Activity**, on chores and goals, and in the spreadsheet.
+- Changing or resetting a parent's password disconnects the assistants they connected.
+- Keys for command-line tools.
+- A guide: [Connect an AI assistant](docs/assistants.md).
+
+**Changed**
+
+- Typing your password correctly no longer counts toward the limit on tries.
+- After a backup is restored, everyone signs in again and assistants have to be connected again.
+- Existing records are upgraded the first time this version starts. A copy from just before is kept with the daily backups.
+
 ## 0.9.0 (2026-12-30)
 
 **New**

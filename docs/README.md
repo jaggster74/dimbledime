@@ -15,6 +15,7 @@ You don't need to know how to code. If you can install a program and copy and pa
 Later, if you want it:
 
 - **[Use it away from home](anywhere.md)**, and install it like an app on phones.
+- **[Connect an AI assistant](assistants.md)**, so you can ask about the jars.
 
 Any time you're stuck:
 

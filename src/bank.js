@@ -1,7 +1,7 @@
 // All money rules live here. Amounts are whole cents. A balance is always the sum of its ledger entries.
 import { randomUUID } from 'node:crypto';
 import { tx } from './db.js';
-import { clearGuard, endAllSessions } from './auth.js';
+import { clearGuard, endAllSessions, endAssistants } from './auth.js';
 
 const FIRST = [['spend', 'Spend', 'orange'], ['save', 'Save', 'blue'], ['give', 'Give', 'pink']];
 export const COLORS = ['orange', 'blue', 'pink', 'green', 'purple', 'teal', 'gold', 'red'];
@@ -39,6 +39,7 @@ const note = (v, or, max = 80) => (typeof v === 'string' && v.trim() ? v.trim().
 const id = (v) => (Number.isSafeInteger(v) ? v : no('Not found.', 404));
 
 export class Bank {
+  via = null; // the assistant acting right now, so what it does can be labeled
   constructor(db, clock = () => new Date()) { this.db = db; this.clock = clock; }
   today() { return iso(this.clock()); }
   one(sql, ...a) { return this.db.prepare(sql).get(...a); }
@@ -74,8 +75,8 @@ export class Bank {
     out[p.spend === 0 ? Object.keys(p).reduce((a, k) => (p[k] > p[a] ? k : a)) : 'spend'] += left;
     return out;
   }
-  post(child, parts, why, kind, { by = null, day = this.today(), reverses = null, key = null, grp = randomUUID(), batch = null, other = null } = {}) {
-    for (const [j, c] of Object.entries(parts)) if (c) this.run('INSERT INTO ledger (grp, child, jar, amount, note, day, kind, by_user, reverses, schedule_key, batch, other) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', grp, child, j, c, why, day, kind, by, reverses, key, batch, other);
+  post(child, parts, why, kind, { by = null, day = this.today(), reverses = null, key = null, grp = randomUUID(), batch = null, other = null, assistant = this.via, author = null } = {}) {
+    for (const [j, c] of Object.entries(parts)) if (c) this.run('INSERT INTO ledger (grp, child, jar, amount, note, day, kind, by_user, reverses, schedule_key, batch, other, assistant, author) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', grp, child, j, c, why, day, kind, by, reverses, key, batch, other, assistant, author);
   }
   // Money from one child to a brother, sister or parent. Both sides share one group, so Undo reverses both.
   // Parents hold the real money, so paying a parent only takes it out of the child's jar.
@@ -188,11 +189,11 @@ export class Bank {
   }
   turnsFor(me) {
     const parent = me.role === 'parent', t = this.today();
-    return this.all(`SELECT x.*, c.active AS live, c.every AS plan, c.days, c.from_month, c.to_month, c.shift FROM turns x JOIN chores c ON c.id = x.chore JOIN users u ON u.id = x.child AND u.active = 1 WHERE (c.active = 1 OR x.status IN ('waiting','todo','late'))${parent ? '' : ' AND x.child = ' + Number(me.id)} ORDER BY x.chore, x.id`)
+    return this.all(`SELECT x.*, c.active AS live, (SELECT name FROM assistants WHERE id = c.assistant) AS added, c.every AS plan, c.days, c.from_month, c.to_month, c.shift FROM turns x JOIN chores c ON c.id = x.chore JOIN users u ON u.id = x.child AND u.active = 1 WHERE (c.active = 1 OR x.status IN ('waiting','todo','late'))${parent ? '' : ' AND x.child = ' + Number(me.id)} ORDER BY x.chore, x.id`)
       .filter((x) => ['todo', 'waiting', 'late'].includes(x.status) || (x.every === 'need' ? x.closed === t : x.key === this.period({ ...x, every: x.plan }, t)?.key))
       .map((x) => {
         const c = { ...x, id: x.chore, every: x.plan }, more = x.extra > t, next = x.live ? this.nextStart(c, t) : null, done = ['paid', 'missed'].includes(x.status);
-        return { id: x.id, seen: seenTurn(x), chore: x.chore, child: x.child, title: x.title, pay: x.pay, cost: x.cost, every: x.every, day: x.day, more, ends: this.ends(x, more), status: done ? 'done' : x.status, missed: x.status === 'missed' ? 1 : 0, next, mine: next ? this.whose(c, next) === x.child : false };
+        return { id: x.id, seen: seenTurn(x), chore: x.chore, child: x.child, title: x.title, pay: x.pay, cost: x.cost, every: x.every, day: x.day, added: x.added, assistant: x.status === 'waiting' && x.assistant ? this.one('SELECT name FROM assistants WHERE id = ?', x.assistant).name : null, more, ends: this.ends(x, more), status: done ? 'done' : x.status, missed: x.status === 'missed' ? 1 : 0, next, mine: next ? this.whose(c, next) === x.child : false };
       });
   }
   // Who has the turn to do now. It can differ from whose() for the rest of a week when a child was archived or restored.
@@ -204,7 +205,7 @@ export class Bank {
       const all = this.choreKids(c), on = inSeason(c, t), first = this.opens(c), at = all.indexOf(this.holder(c, all) ?? this.whose(c, first, all)), next = !on ? first : c.every === 'once' || all.length < 2 ? null : c.every === 'month' ? nextMonth(t) : this.week(first).end;
       const kids = [...all.slice(at), ...all.slice(0, at)];
       // seen: what the edit form was filled in from, so a form left open can be told that the chore has changed since.
-      return { id: c.id, title: c.title, pay: c.pay, cost: c.cost, every: c.every, days: c.days, from: c.from_month, to: c.to_month, on, kids, turns: next, seen: JSON.stringify([c.title, c.pay, c.cost, c.every, c.days, c.from_month, c.to_month, kids]) };
+      return { id: c.id, title: c.title, pay: c.pay, cost: c.cost, every: c.every, days: c.days, from: c.from_month, to: c.to_month, on, assistant: c.assistant ? this.one('SELECT name FROM assistants WHERE id = ?', c.assistant).name : null, kids, turns: next, seen: JSON.stringify([c.title, c.pay, c.cost, c.every, c.days, c.from_month, c.to_month, kids]) };
     });
   }
   // What a child will have when turns next change.
@@ -213,7 +214,7 @@ export class Bank {
     return this.all('SELECT * FROM chores WHERE active = 1 ORDER BY id').flatMap((c) => {
       if (this.choreKids(c).length < 2 || c.every === 'once') return [];
       const from = !inSeason(c, t) ? t : c.every === 'month' ? nextMonth(t) : this.week(t).end, d = this.opens(c, from);
-      return dayNo(d) - dayNo(from) <= 7 && this.whose(c, d) === child ? [{ title: c.title, day: d }] : [];
+      return dayNo(d) - dayNo(from) <= 7 && this.whose(c, d) === child ? [{ id: c.id, title: c.title, day: d }] : [];
     });
   }
 
@@ -227,14 +228,14 @@ export class Bank {
       });
     const live = ' JOIN users u ON u.id = x.child AND u.active = 1';
     const n = Math.min(2000, Math.max(1, Math.trunc(Number(limit)) || 60));
-    const groups = this.all(`SELECT x.grp, MIN(x.id) AS first, MIN(x.day) AS day, MIN(x.note) AS note, x.child, MIN(x.kind) AS kind, MIN(x.other) AS other, MIN(x.by_user) AS by, MAX(x.reverses) AS reverses, (EXISTS (SELECT 1 FROM ledger r WHERE r.reverses = x.grp) OR (MAX(x.reverses) IS NULL AND EXISTS (SELECT 1 FROM imports i WHERE i.id = x.batch AND i.undone))) AS undone FROM ledger x${live} WHERE 1=1${mine} GROUP BY x.grp, x.child ORDER BY day DESC, first DESC LIMIT ?`, n + 1);
-    const log = groups.slice(0, n).map(({ first, ...g }) => ({ ...g, undone: !!g.undone, thanks: this.all('SELECT u.id, u.name FROM thanks t JOIN users u ON u.id = t.user WHERE t.grp = ?', g.grp), parts: this.all('SELECT j.name AS jar, l.amount FROM ledger l JOIN jars j ON j.child = l.child AND j.key = l.jar WHERE l.grp = ? AND l.child = ? ORDER BY l.id', g.grp, g.child) }));
+    const groups = this.all(`SELECT x.grp, MIN(x.id) AS first, MIN(x.day) AS day, MIN(x.note) AS note, x.child, MIN(x.kind) AS kind, MIN(x.other) AS other, MIN(x.by_user) AS by, MIN(x.assistant) AS assistant, MAX(x.reverses) AS reverses, (EXISTS (SELECT 1 FROM ledger r WHERE r.reverses = x.grp) OR (MAX(x.reverses) IS NULL AND EXISTS (SELECT 1 FROM imports i WHERE i.id = x.batch AND i.undone))) AS undone FROM ledger x${live} WHERE 1=1${mine} GROUP BY x.grp, x.child ORDER BY day DESC, first DESC LIMIT ?`, n + 1);
+    const log = groups.slice(0, n).map(({ first, ...g }) => ({ ...g, assistant: g.assistant ? this.one('SELECT name FROM assistants WHERE id = ?', g.assistant).name : null, undone: !!g.undone, thanks: this.all('SELECT u.id, u.name FROM thanks t JOIN users u ON u.id = t.user WHERE t.grp = ?', g.grp), parts: this.all('SELECT j.name AS jar, l.amount FROM ledger l JOIN jars j ON j.child = l.child AND j.key = l.jar WHERE l.grp = ? AND l.child = ? ORDER BY l.id', g.grp, g.child) }));
     return {
       me, today: this.today(), kids, log, more: groups.length > n,
-      chores: this.turnsFor(me), plans: parent ? this.plans() : [], coming: parent ? [] : this.coming(me.id), weekDay: this.setting('week_day'),
-      goals: this.all(`SELECT x.* FROM goals x${live} WHERE 1=1${mine} ORDER BY x.id`),
-      requests: this.all(`SELECT x.id, x.child, x.kind, x.jar, x.to_user AS "to", x.amount, x.note FROM requests x${live} WHERE x.status = 'waiting'${mine} ORDER BY x.id`),
-      answers: parent ? [] : this.all("SELECT id, kind, amount, paid, note, reply, status, answered FROM requests WHERE child = ? AND status IN ('approved','declined') AND answered >= ? ORDER BY answered DESC, id DESC LIMIT 5", me.id, plus(this.today(), -14)),
+      chores: this.turnsFor(me), plans: parent ? this.plans() : [], coming: parent ? [] : this.coming(me.id).map(({ id, ...x }) => x), weekDay: this.setting('week_day'),
+      goals: this.all(`SELECT x.id, x.child, x.jar, x.name, x.target, (SELECT name FROM assistants WHERE id = x.assistant) AS assistant FROM goals x${live} WHERE 1=1${mine} ORDER BY x.id`),
+      requests: this.all(`SELECT x.id, x.child, x.kind, x.jar, x.to_user AS "to", x.amount, x.note, (SELECT name FROM assistants WHERE id = x.assistant) AS assistant FROM requests x${live} WHERE x.status = 'waiting'${mine} ORDER BY x.id`),
+      answers: parent ? [] : this.all("SELECT id, kind, amount, paid, note, reply, status, answered FROM requests WHERE child = ? AND assistant IS NULL AND status IN ('approved','declined') AND answered >= ? ORDER BY answered DESC, id DESC LIMIT 5", me.id, plus(this.today(), -14)),
       // Names only, so children can pick who to pay. Never a brother's or sister's username, jars or balance.
       family: this.all('SELECT id, name, role FROM users WHERE active = 1 AND id <> ? ORDER BY role, id', me.id),
       freeSend: this.setting('free_send'),
@@ -379,7 +380,7 @@ export class Bank {
     return Number(this.run('INSERT INTO users (role, username, name, pass) VALUES (?,?,?,?)', role, username, text(a.name, 'Name', 40), pass).lastInsertRowid);
   }
 
-  archive(user) { this.run('UPDATE users SET active = 0 WHERE id = ?', user); endAllSessions(this.db, user); clearGuard(this.db, user); }
+  archive(user) { this.run('UPDATE users SET active = 0 WHERE id = ?', user); endAllSessions(this.db, user); endAssistants(this.db, { user }); clearGuard(this.db, user); }
 
   act(me, action, a = {}, pass) {
     const rule = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : no('Unknown action.', 404);
@@ -505,20 +506,20 @@ const ACTIONS = {
     if (b.one("SELECT COUNT(*) AS n FROM requests WHERE child = ? AND status = 'waiting'", me.id).n >= 20) no('You have a lot waiting already. Ask a parent to look first.', 409);
     b.run('INSERT INTO requests (child, kind, jar, amount, note) VALUES (?,?,?,?,?)', me.id, kind, j, c, n);
   } },
-  cancelRequest: { who: C, run(b, me, a) { const r = request(b, a.id); if (r.child !== me.id) no('Request not found.', 404); b.run("UPDATE requests SET status = 'cancelled' WHERE id = ?", r.id); if (r.ask) b.run("UPDATE asks SET status = 'waiting' WHERE id = ?", r.ask); } },
+  cancelRequest: { who: C, run(b, me, a) { const r = request(b, a.id); if (r.child !== me.id) no('Request not found.', 404); if (r.assistant) no('Only a parent can answer this one.', 403); b.run("UPDATE requests SET status = 'cancelled' WHERE id = ?", r.id); if (r.ask) b.run("UPDATE asks SET status = 'waiting' WHERE id = ?", r.ask); } },
   approveRequest: { who: P, run(b, me, a) {
     const r = request(b, a.id), c = a.amount === undefined ? r.amount : cents(a.amount);
     if (c > r.amount) no(`They asked for ${usd(r.amount)}. You can approve that much or less.`);
     if (r.kind === 'send') sent(b, b.child(r.child), b.person(r.to_user), c, r.note, r.jar, me.id);
-    else if (r.kind === 'spend') { b.covers(r.child, r.jar, c); b.post(r.child, { [r.jar]: -c }, r.note, 'spend', { by: me.id }); }
-    else b.post(r.child, { [r.jar]: c }, (r.kind === 'back' ? 'Paid back: ' : 'Earned: ') + r.note, 'add', { by: me.id });
+    else if (r.kind === 'spend') { b.covers(r.child, r.jar, c); b.post(r.child, { [r.jar]: -c }, r.note, 'spend', { by: me.id, assistant: r.assistant, author: r.assistant }); }
+    else b.post(r.child, { [r.jar]: c }, (r.assistant ? '' : r.kind === 'back' ? 'Paid back: ' : 'Earned: ') + r.note, 'add', { by: me.id, assistant: r.assistant, author: r.assistant });
     answer(b, r, 'approved', c, a.reply); if (r.ask) askEnds(b, r.ask, 'paid');
   } },
   declineRequest: { who: P, run(b, me, a) { const r = request(b, a.id); answer(b, r, 'declined', null, a.reply); if (r.ask) askEnds(b, r.ask, 'declined'); } },
 
   addChore: { who: P, run(b, me, a) {
     const { v, kids } = chorePlan(b, a);
-    const c = Number(b.run('INSERT INTO chores (title, pay, cost, every, days, from_month, to_month, shift) VALUES (?,?,?,?,?,?,?,?)', ...v).lastInsertRowid);
+    const c = Number(b.run('INSERT INTO chores (title, pay, cost, every, days, from_month, to_month, shift, assistant, author) VALUES (?,?,?,?,?,?,?,?,?,?)', ...v, b.via, b.via).lastInsertRowid);
     setKids(b, c, kids); b.deal();
   } },
   // The turn to do now follows the new plan. Work that is waiting, finished or late stays as it
@@ -529,6 +530,7 @@ const ACTIONS = {
     if (a.seen !== now.seen) no(CHANGED, 409);
     const { v, kids } = chorePlan(b, a);
     if ([now.title, now.pay, now.cost, now.every, now.days, now.from, now.to, ...now.kids].join('\n') === [...v.slice(0, 7), ...kids].join('\n')) return; // nothing changed
+    if (v[0] !== c.title) b.run('UPDATE chores SET author = NULL WHERE id = ?', c.id); // the name is a parent's words now, not an assistant's
     // Only the name, pay or cost: the rotation and whose turn it is stay exactly as they are.
     if ([now.every, now.days, now.from, now.to, ...now.kids].join() === [...v.slice(3, 7), ...kids].join()) {
       b.run('UPDATE chores SET title = ?, pay = ?, cost = ? WHERE id = ?', ...v.slice(0, 3), c.id);
@@ -569,10 +571,10 @@ const ACTIONS = {
     b.run('DELETE FROM turn_days WHERE n > ?', n); b.run('INSERT INTO turn_days VALUES (?,?), (?,?)', n + 1, end, n + 2, d);
     for (const { c, was } of all) b.run('UPDATE chores SET shift = shift + ? WHERE id = ?', was - b.count(c, b.opens(c)), c.id);
   } },
-  finishChore: { who: C, run(b, me, a) { if (b.one('SELECT child FROM turns WHERE id = ?', id(a.id))?.child !== me.id) no('Chore not found.', 404); turnIs(b, turn(b, a, ['todo']), 'waiting'); } },
+  finishChore: { who: C, run(b, me, a) { if (b.one('SELECT child FROM turns WHERE id = ?', id(a.id))?.child !== me.id) no('Chore not found.', 404); turnIs(b, turn(b, a, ['todo']), 'waiting'); b.run('UPDATE turns SET assistant = ? WHERE id = ?', b.via, a.id); } },
   // Sent back, the same child has through tomorrow to finish it, even if its time has run out or turns have changed.
   redoChore: { who: P, run(b, me, a) { const c = turn(b, a, ['waiting']); b.child(c.child); b.run('UPDATE turns SET extra = ? WHERE id = ?', plus(b.today(), 2), c.id); turnIs(b, c, 'todo'); } },
-  approveChore: { who: P, run(b, me, a) { const c = turn(b, a, ['waiting']); b.post(c.child, b.split(b.pcts(b.child(c.child).id), c.pay), 'Chore: ' + c.title, 'chore', { by: me.id }); turnIs(b, c, 'paid'); } },
+  approveChore: { who: P, run(b, me, a) { const c = turn(b, a, ['waiting']), from = b.one('SELECT assistant, author FROM chores WHERE id = ?', c.chore); b.post(c.child, b.split(b.pcts(b.child(c.child).id), c.pay), 'Chore: ' + c.title, 'chore', { by: me.id, assistant: c.assistant ?? from.assistant, author: from.author }); turnIs(b, c, 'paid'); } },
   // The child pays whoever did it instead: a brother or sister, or a parent. $0 just marks it missed.
   missChore: { who: P, run(b, me, a) {
     const c = turn(b, a, ['todo', 'waiting', 'late']), k = b.child(c.child), amount = cents(a.amount, 0), to = a.to ? b.child(a.to) : null;
@@ -581,7 +583,7 @@ const ACTIONS = {
     turnIs(b, c, 'missed');
   } },
 
-  addGoal: { who: BOTH, run(b, me, a) { const k = own(b, me, a.child), j = b.jar(k.id, a.jar ?? 'save'); b.run('INSERT INTO goals (child, jar, name, target) VALUES (?,?,?,?)', k.id, j.key, text(a.name, 'Goal name'), cents(a.target)); } },
+  addGoal: { who: BOTH, run(b, me, a) { const k = own(b, me, a.child), j = b.jar(k.id, a.jar ?? 'save'); b.run('INSERT INTO goals (child, jar, name, target, assistant) VALUES (?,?,?,?,?)', k.id, j.key, text(a.name, 'Goal name'), cents(a.target), b.via); } },
   removeGoal: { who: BOTH, run(b, me, a) { const g = b.one('SELECT * FROM goals WHERE id = ?', id(a.id)) || no('Goal not found.', 404); own(b, me, g.child); b.run('DELETE FROM goals WHERE id = ?', g.id); } },
   undo: { who: P, run(b, me, a) {
     const rows = b.all('SELECT * FROM ledger WHERE grp = ? ORDER BY id', String(a.grp));
@@ -596,7 +598,7 @@ const ACTIONS = {
     for (const k of kids) {
       const theirs = rows.filter((r) => r.child === k);
       for (const r of theirs) b.run('UPDATE jars SET active = 1 WHERE child = ? AND key = ?', k, r.jar); // money can't land in a closed jar
-      b.post(k, Object.fromEntries(theirs.map((r) => [r.jar, -r.amount])), 'Undo: ' + theirs[0].note, theirs[0].kind, { by: me.id, reverses: rows[0].grp, grp });
+      b.post(k, Object.fromEntries(theirs.map((r) => [r.jar, -r.amount])), 'Undo: ' + theirs[0].note, theirs[0].kind, { by: me.id, reverses: rows[0].grp, grp, author: theirs[0].author });
     }
   } },
   // Takes back a whole import with one opposite entry per jar.

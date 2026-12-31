@@ -15,6 +15,7 @@ Families should be able to run an allowance app for free, without handing their 
 | `src/db.js` | The database layout and upgrades |
 | `src/server.js` | The web server, live updates and daily copies |
 | `src/export.js` | The spreadsheet and backup downloads |
+| `src/assistants.js` | AI assistants: connecting them, and what they may do |
 | `src/reset-password.js` | Command-line password reset |
 | `public/` | What the browser shows. `import.js` reads history files. |
 | `test/bank.test.js` | Automated tests |
@@ -39,6 +40,8 @@ Families should be able to run an allowance app for free, without handing their 
 | A finished chore stays with the child who did it | Turns can change before a parent gets to approve it. |
 | Known browsers are counted separately from strangers | A stranger's wrong guesses don't lock out the family's own phones. |
 | A full backup asks for the password again | It holds everyone's records, so an unlocked phone isn't enough. |
+| Assistants ask, and parents approve in the app | Anyone might be talking to an assistant, so nothing said to it counts as a parent's OK. |
+| Assistants can connect only for 15 minutes after a parent asks | A link in a message can't lead to the approval page at some other time. |
 | The container has no extra privileges and a read-only system | If something goes wrong in the app, there's less it can reach. |
 | Its own Cloudflare tunnel | It doesn't touch other tunnels, and opens no port. |
 
@@ -54,7 +57,7 @@ See the [revision history](../CHANGELOG.md). Before 0.3.0, Dimbledime was a prot
 
 **It hasn't had a professional security audit.** That's one reason the guides put a private network or a second sign-in in front of it.
 
-Not yet tested: Tailscale Serve, Docker Desktop on Windows and Mac, installing on an iPhone, children's devices with parental controls such as Google Family Link, and a Raspberry Pi. Reports are welcome.
+Not yet tested: connecting the real Claude, Grok, Gemini and ChatGPT apps (the official MCP software was tested), Cloudflare's path settings for them, Tailscale Serve, Docker Desktop on Windows and Mac, installing on an iPhone, children's devices with parental controls such as Google Family Link, and a Raspberry Pi. Reports are welcome.
 
 ## Ideas for later
 

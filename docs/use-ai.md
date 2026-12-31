@@ -58,6 +58,7 @@ For anything that looks risky, ask a second AI assistant the same question. If t
 ## Never share these with an AI
 
 - Your setup code, passwords or PINs
+- Keys made in **Settings > AI assistants**
 - A **tunnel token**, or your `.env` file if it has one in it. A tunnel token is a long code that often starts with `eyJ`
 - Any code sent to your email or phone
 - Backup files or FamZoo downloads, because they hold your family's records

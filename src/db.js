@@ -271,10 +271,45 @@ const MIGRATIONS = [
   ALTER TABLE turns ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE turns ADD COLUMN loose INTEGER NOT NULL DEFAULT 0;
   `,
+  // AI assistants a parent has connected, and what each one did. Tokens are kept only as hashes.
+  `
+  CREATE TABLE assistants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    level TEXT NOT NULL CHECK (level IN ('read','write')),
+    free INTEGER NOT NULL DEFAULT 0 CHECK (free >= 0), -- cents a day it may record without a parent's OK
+    spent INTEGER NOT NULL DEFAULT 0,
+    spent_day TEXT,
+    site TEXT, -- where its sign-in goes back to. Blank for a key.
+    client TEXT,
+    by_user INTEGER NOT NULL REFERENCES users(id),
+    day TEXT NOT NULL,
+    used TEXT,
+    active INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE TABLE assistant_kids (assistant INTEGER NOT NULL REFERENCES assistants(id), child INTEGER NOT NULL REFERENCES users(id), PRIMARY KEY (assistant, child));
+  CREATE TABLE assistant_tokens (
+    token_hash TEXT PRIMARY KEY,
+    assistant INTEGER NOT NULL REFERENCES assistants(id),
+    use TEXT NOT NULL CHECK (use IN ('key','access','refresh')),
+    expires INTEGER,
+    spent INTEGER, -- when a refresh token was swapped for a new one
+    swapped_from TEXT -- the refresh token this one came from
+  );
+  CREATE TABLE assistant_clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, uris TEXT NOT NULL, secret_hash TEXT, at INTEGER NOT NULL);
+  -- "assistant" is which one did it. "author" is which one chose the words, blank when a person did.
+  ALTER TABLE ledger ADD COLUMN assistant INTEGER REFERENCES assistants(id);
+  ALTER TABLE ledger ADD COLUMN author INTEGER REFERENCES assistants(id);
+  ALTER TABLE requests ADD COLUMN assistant INTEGER REFERENCES assistants(id);
+  ALTER TABLE turns ADD COLUMN assistant INTEGER REFERENCES assistants(id);
+  ALTER TABLE chores ADD COLUMN assistant INTEGER REFERENCES assistants(id); -- who added it
+  ALTER TABLE chores ADD COLUMN author INTEGER REFERENCES assistants(id);
+  ALTER TABLE goals ADD COLUMN assistant INTEGER REFERENCES assistants(id);
+  `,
 ];
 
-// Writes a complete, checked copy that can be restored. It leaves out who is signed in where, so restoring one never
-// brings back a sign-in that was ended since. Works on a database from any version.
+// Writes a complete, checked copy that can be restored. It leaves out who is signed in where, and every assistant's
+// sign-in, so restoring one never brings back access that was ended since. Works on a database from any version.
 export function cleanCopy(db, file) {
   const clear = () => { for (const end of ['', '-journal', '-wal', '-shm']) rmSync(file + end, { force: true }); };
   clear();
@@ -283,7 +318,8 @@ export function cleanCopy(db, file) {
     const copy = new DatabaseSync(file), has = (t) => copy.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
     try {
       copy.exec('PRAGMA journal_mode = DELETE');
-      for (const t of ['sessions', 'devices', 'lockouts']) if (has(t)) copy.exec(`DELETE FROM ${t}`);
+      for (const t of ['sessions', 'devices', 'lockouts', 'assistant_tokens', 'assistant_clients']) if (has(t)) copy.exec(`DELETE FROM ${t}`);
+      if (has('assistants')) copy.exec("UPDATE assistants SET active = 0, client = NULL; UPDATE requests SET status = 'cancelled' WHERE status = 'waiting' AND assistant IS NOT NULL");
       copy.exec('VACUUM'); // so nothing is left in the file's unused space
       if (copy.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') throw new Error('The copy is damaged.');
     } finally { copy.close(); }
@@ -295,7 +331,7 @@ export function cleanOldCopy(file) {
   const old = new DatabaseSync(file, { readOnly: true });
   try {
     const has = (t) => old.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) && old.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get();
-    if (!['sessions', 'devices'].some(has)) return false;
+    if (!['sessions', 'devices', 'assistant_tokens', 'assistant_clients'].some(has)) return false;
     cleanCopy(old, `${file}.tmp`);
   } finally { old.close(); }
   renameSync(`${file}.tmp`, file);

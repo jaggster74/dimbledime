@@ -10,7 +10,7 @@ async function keep(request, response) {
 }
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
-  if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname === '/health') return;
+  if (e.request.method !== 'GET' || u.origin !== location.origin || /^\/(api|oauth|mcp|\.well-known)(\/|$)/.test(u.pathname) || u.pathname === '/health') return;
   e.respondWith(fetch(e.request).then((r) => {
     // Never keep a proxy's sign-in page.
     if (r.ok && !r.redirected && r.type === 'basic') { const copy = r.clone(); e.waitUntil(keep(e.request, copy)); }
