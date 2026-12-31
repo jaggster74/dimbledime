@@ -4,7 +4,7 @@
 // Two ways in. Web assistants sign in with OAuth 2.1: they register, a parent approves on /oauth/authorize with their
 // password, and the assistant swaps a one-time code for tokens. Command-line tools can use a key made in Settings.
 // Both then talk MCP at /mcp.
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { tx } from './db.js';
 import { Problem, plus } from './bank.js';
 import { Rate, RatePerAddress, endAssistants } from './auth.js';
@@ -37,7 +37,7 @@ export class OAuthError extends Error { constructor(code, text, status = 400) { 
 const bad = (code, text, status) => { throw new OAuthError(code, text, status); };
 
 export class Assistants {
-  #open = 0; #codes = new Map(); #calls = new Map(); #register = null;
+  #open = 0; #codes = new Map(); #calls = new Map(); #register = null; #salt = randomBytes(32);
   constructor(db, bank, log = () => {}) { this.db = db; this.bank = bank; this.log = log; }
   now() { return this.bank.clock().getTime(); }
   one(sql, ...a) { return this.db.prepare(sql).get(...a); }
@@ -72,7 +72,7 @@ export class Assistants {
     // What it already used of today's limit comes along, even if it was disconnected in between.
     const before = client ? this.all('SELECT id, active, name, spent, spent_day FROM assistants WHERE by_user = ? AND site = ?', me.id, site) : this.all('SELECT id, 0 AS active, active AS live, name, spent, spent_day FROM assistants WHERE by_user = ? AND site IS NULL AND name = ? COLLATE NOCASE', me.id, c.name);
     if (!client && before.some((x) => x.live)) no('You already have a key with that name. Pick another name, or disconnect the old one first.', 409);
-    const today = this.bank.today(), spent = Math.max(0, ...before.filter((x) => x.spent_day === today).map((x) => x.spent)), old = before.filter((x) => x.active && x.name === c.name).map((x) => x.id);
+    const today = this.bank.today(), spent = Math.max(0, ...before.filter((x) => x.spent_day === today && (!x.active || x.name === c.name)).map((x) => x.spent)), old = before.filter((x) => x.active && x.name === c.name).map((x) => x.id);
     if (this.one('SELECT COUNT(*) AS n FROM assistants WHERE active = 1').n - old.length >= 20) no('You have 20 assistants connected. Disconnect one first.', 409);
     const id = Number(this.run('INSERT INTO assistants (name, level, free, site, client, by_user, day, spent, spent_day) VALUES (?,?,?,?,?,?,?,?,?)', c.name, c.level, c.free, site, client, me.id, today, spent, today).lastInsertRowid);
     for (const o of old) { this.run("UPDATE requests SET assistant = ? WHERE assistant = ? AND status = 'waiting'", id, o); this.#end(o); }
@@ -201,29 +201,29 @@ export class Assistants {
   overview(bot) {
     const usd = (c) => c / 100;
     return { today: this.bank.today(), currency: 'USD', access: bot.level === 'write' ? 'read and write' : 'read only', children: bot.kids.map((me) => {
-      const s = this.bank.state(me, 1), k = s.kids[0], tidy = (t) => this.#tidy(bot, t), name = (key) => this.#hide(bot, k.jars.find((j) => j.key === key)?.name ?? key);
+      const s = this.bank.state(me, 1), k = s.kids[0], tidy = (t, what, id) => this.#tidy(bot, t, this.#author(what, id)), name = (key) => this.#hide(bot, k.jars.find((j) => j.key === key)?.name ?? key);
       return {
         id: k.id, name: k.name, total: usd(Object.values(k.bal).reduce((a, b) => a + b, 0)),
         jars: k.jars.map((j) => ({ id: `id:${j.key}`, name: name(j.key), balance: usd(k.bal[j.key]), type: { spend: 'spending', save: 'savings', give: 'giving', hustle: 'side hustle' }[j.kind], share_of_allowance_percent: j.pct })),
         allowance: { amount: usd(k.allowance), every: k.monthly ? 'month' : 'week', next: k.next }, savings_interest_percent_a_month: k.rate,
         ...(k.debt && { spending_can_go_below_zero_by: usd(k.debt) }),
-        goals: s.goals.map((g) => ({ name: tidy(g.name), jar: name(g.jar), jar_id: `id:${g.jar}`, target: usd(g.target) })),
-        chores: s.chores.map((c) => ({ id: c.id, version: sha(c.seen).slice(0, 12), title: tidy(c.title), pays: usd(c.pay), ...(c.cost && { costs_if_missed: usd(c.cost) }), status: { todo: 'to do', waiting: 'done, waiting for a parent', late: 'not done in time', done: c.missed ? 'missed' : 'done' }[c.status], ...(c.ends && c.status === 'todo' && { finish_before: c.ends }) })),
-        next_turns: s.coming.map((c) => ({ title: tidy(c.title), starts: c.day })),
-        waiting_for_a_parent: s.requests.map((r) => ({ what: tidy(r.note), amount: usd(r.amount), kind: { spend: 'spending', send: 'sending money', back: 'paid back to the child', earned: 'money in' }[r.kind], jar: name(r.jar) })),
+        goals: s.goals.map((g) => ({ name: tidy(g.name, 'goal', g.id), jar: name(g.jar), jar_id: `id:${g.jar}`, target: usd(g.target) })),
+        chores: s.chores.map((c) => ({ id: c.id, version: this.#version(c), title: tidy(c.title, 'chore', c.chore), pays: usd(c.pay), ...(c.cost && { costs_if_missed: usd(c.cost) }), status: { todo: 'to do', waiting: 'done, waiting for a parent', late: 'not done in time', done: c.missed ? 'missed' : 'done' }[c.status], ...(c.ends && c.status === 'todo' && { finish_before: c.ends }) })),
+        next_turns: this.bank.coming(me.id).map((c) => ({ title: tidy(c.title, 'chore', c.id), starts: c.day })),
+        waiting_for_a_parent: s.requests.map((r) => ({ what: tidy(r.note, 'request', r.id), amount: usd(r.amount), kind: { spend: 'spending', send: 'sending money', back: 'paid back to the child', earned: 'money in' }[r.kind], jar: name(r.jar) })),
       };
     }) };
   }
   history(bot, a) {
     const k = this.#kid(bot, a.child), j = a.jar === undefined ? null : this.#jar(bot, k, a.jar), today = this.bank.today(), date = (v, or) => (v === undefined ? or : typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) ? v : no('Dates look like 2027-01-31.'));
     const from = date(a.from, plus(today, -90)), to = date(a.to, today), max = a.limit === undefined ? 100 : Number.isSafeInteger(a.limit) && a.limit > 0 ? Math.min(a.limit, 500) : no('The limit is a whole number from 1 to 500.');
-    const rows = this.all(`SELECT * FROM (SELECT l.id, l.day, j.key, j.name AS jar, l.note, l.kind, l.grp, l.amount, SUM(l.amount) OVER (PARTITION BY l.jar ORDER BY l.day, l.id) AS after FROM ledger l JOIN jars j ON j.child = l.child AND j.key = l.jar WHERE l.child = ?) WHERE (? IS NULL OR key = ?) AND day >= ? AND day <= ? ORDER BY day DESC, id DESC LIMIT ?`, k.id, j?.key ?? null, j?.key ?? null, from, to, max + 1);
+    const rows = this.all(`SELECT * FROM (SELECT l.id, l.day, j.key, j.name AS jar, l.note, l.kind, l.grp, l.author, l.amount, SUM(l.amount) OVER (PARTITION BY l.jar ORDER BY l.day, l.id) AS after FROM ledger l JOIN jars j ON j.child = l.child AND j.key = l.jar WHERE l.child = ?) WHERE (? IS NULL OR key = ?) AND day >= ? AND day <= ? ORDER BY day DESC, id DESC LIMIT ?`, k.id, j?.key ?? null, j?.key ?? null, from, to, max + 1);
     return { child: k.name, from, to, currency: 'USD', newest_first: rows.slice(0, max).map((r) => ({ date: r.day, jar: this.#hide(bot, r.jar), jar_id: `id:${r.key}`, description: this.#says(bot, k, r), amount: r.amount / 100, jar_balance_after: r.after / 100 })), more_entries_not_shown: rows.length > max };
   }
   // Money between two children is in both histories. If the other one wasn't picked, only the fact that it moved is told.
   // An undo shares its group with both sides too, so it's covered the same way.
   #says(bot, k, r) {
-    if (!['send', 'missed'].includes(r.kind)) return this.#tidy(bot, r.note);
+    if (!['send', 'missed'].includes(r.kind)) return this.#tidy(bot, r.note, r.author);
     const other = this.all('SELECT DISTINCT child FROM ledger WHERE grp = ? AND child <> ?', r.grp, k.id).some((x) => !bot.kids.some((y) => y.id === x.child)); if (!other) return this.#hide(bot, r.note);
     const undo = r.note.startsWith('Undo: ') ? 'Undo: ' : '', out = (r.amount < 0) !== !!undo;
     return undo + (r.kind === 'missed' ? (out ? 'Missed chore' : "Did another child's chore") : out ? 'Payment to another child' : 'Payment from another child');
@@ -231,11 +231,13 @@ export class Assistants {
   // Takes out the names of children it wasn't given, wherever someone typed them. It's used only on what is stored, never on
   // what the assistant just sent, or it could be asked whether a name belongs to someone.
   #hide(bot, t) { for (const re of this.#names(bot)) t = t.replace(re, 'another child'); return t; }
-  // The same for words anyone might have typed. An assistant's own words come back as it wrote them, for the same reason.
-  #tidy(bot, t) {
-    bot.own ??= new Set(this.all("SELECT name AS t FROM goals WHERE assistant = ?1 UNION SELECT title FROM chores WHERE assistant = ?1 UNION SELECT note FROM requests WHERE assistant = ?1 UNION SELECT note FROM ledger WHERE assistant = ?1 AND kind IN ('add','spend') AND reverses IS NULL", bot.id).map((x) => x.t));
-    return bot.own.has(t.replace(/^(Undo: )?(Chore: )?/, '')) ? t : this.#hide(bot, t);
-  }
+  // The same for words someone typed, unless this assistant wrote that very record. Its own words come back unchanged, for
+  // the same reason. It goes by who wrote the record, never by what it says.
+  #tidy(bot, t, author) { return author === bot.id ? t : this.#hide(bot, t); }
+  // Which assistant wrote a goal, chore or request, if one did.
+  #author(what, id) { return this.one({ goal: 'SELECT assistant AS a FROM goals WHERE id = ?', chore: 'SELECT author AS a FROM chores WHERE id = ?', request: 'SELECT assistant AS a FROM requests WHERE id = ?' }[what], id)?.a ?? null; }
+  // Says whether a chore is still as it was shown. Mixed with a secret, so it can't be used to check guesses at the title.
+  #version(c) { return createHmac('sha256', this.#salt).update(c.seen).digest('hex').slice(0, 12); }
   #names(bot) {
     const low = (s) => s.toLowerCase(); bot.hidden ??= this.all("SELECT id, name FROM users WHERE role = 'child'").filter((u) => !bot.kids.some((k) => k.id === u.id || low(k.name) === low(u.name)))
       .map((u) => new RegExp(`(?<![\\p{L}\\p{N}])${u.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu'));
@@ -245,9 +247,9 @@ export class Assistants {
   clean(bot, t) { return this.#hide(bot, t); }
   chore(bot, a) {
     const k = this.#kid(bot, a.child), c = this.bank.state(k, 1).chores.find((x) => x.id === a.chore_id) ?? no(`${k.name} doesn't have that chore. Get the overview again.`);
-    if (sha(c.seen).slice(0, 12) !== a.version) no('That chore has changed. Get the overview again.', 409);
+    if (this.#version(c) !== a.version) no('That chore has changed. Get the overview again.', 409);
     this.#as(bot, () => this.bank.act(k, 'finishChore', { id: c.id, seen: c.seen }));
-    return { done: false, waiting: true, message: `"${this.#tidy(bot, c.title)}" is marked done and waiting for a parent to approve it. ${k.name} hasn't been paid yet.` };
+    return { done: false, waiting: true, message: `"${this.#tidy(bot, c.title, this.#author('chore', c.chore))}" is marked done and waiting for a parent to approve it. ${k.name} hasn't been paid yet.` };
   }
   // Money in or out. Up to the parent's daily limit it's recorded at once. Past that it waits in the app for a parent.
   money(bot, a, way) {
@@ -258,7 +260,7 @@ export class Assistants {
       const used = this.one('SELECT spent_day, spent FROM assistants WHERE id = ?', bot.id), so = used.spent_day === today ? used.spent : 0, now = so + c <= bot.free;
       if (way === 'out') this.bank.covers(k.id, j.key, c);
       if (now) {
-        this.#as(bot, () => this.bank.post(k.id, { [j.key]: way === 'out' ? -c : c }, n, way === 'out' ? 'spend' : 'add', { by: bot.by_user }));
+        this.#as(bot, () => this.bank.post(k.id, { [j.key]: way === 'out' ? -c : c }, n, way === 'out' ? 'spend' : 'add', { by: bot.by_user, author: bot.id }));
         this.run('UPDATE assistants SET spent_day = ?, spent = ? WHERE id = ?', today, so + c, bot.id);
         return { recorded: true, waiting: false, message: `Recorded. ${k.name}'s ${j.name} jar now has $${(this.bank.balance(k.id, j.key) / 100).toFixed(2)}. A parent can undo it in Activity.` };
       }

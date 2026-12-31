@@ -1549,9 +1549,9 @@ test('children with the same name, and jars with a name used before, stay apart 
   const f = await family(), add = (child, amount, jar) => f.mom.act('add', { child, amount, jar }); await f.mom.act('addChild', kid({ username: 'maya2', password: '552817' })); const other = (await f.mom.state()).kids[2].id;
   await add(f.m, 500, 'spend'); await add(other, 700, 'spend'); await f.mom.act('archiveChild', { child: other });
   const jarred = async (name, c) => { await f.mom.act('addJar', { child: f.l, name, kind: 'save', color: 'teal' }); const j = (await f.mom.state()).kids[1].jars.at(-1).key; await add(f.l, c, j); return j; };
-  const old = await jarred('Skates', 300); await f.mom.act('move', { child: f.l, amount: 300, from: old, to: 'spend' }); await f.mom.act('closeJar', { child: f.l, jar: old }); await jarred('skates', 400); await jarred('=x', 100); await jarred("'=x", 200);
+  const old = await jarred('Skates', 300); await f.mom.act('move', { child: f.l, amount: 300, from: old, to: 'spend' }); await f.mom.act('closeJar', { child: f.l, jar: old }); await jarred('skates', 400); await jarred('=x', 100); await jarred("'=x", 200); await f.mom.act('addChild', kid({ name: 'A / B', username: 'ab', password: '661829' })); await f.mom.act('addChild', kid({ name: 'A', username: 'a', password: '771829' })); const [ab, a] = (await f.mom.state()).kids.slice(-2).map((k) => k.id); for (const [c, name, n] of [[ab, 'C', 10], [a, 'B / C', 20]]) { await f.mom.act('addJar', { child: c, name, kind: 'save', color: 'teal' }); await add(c, n, 'jar4'); }
   const { accounts } = readEntries(readTable(parseCsv(await (await (await files(f, 'pat', 'long enough pw'))('/api/history')).text())));
-  assert.deepEqual(accounts.map((a) => [a.label, a.end, a.sum]).sort(), [['Leo / Skates', 0, 0], ['Leo / Spend', 300, 300], ['Leo / skates (2)', 400, 400], ["Leo / '=x", 100, 100], ["Leo / ''=x", 200, 200], ['Maya (maya2) / Spend', 700, 700], ['Maya / Spend', 500, 500]].sort());
+  assert.deepEqual(accounts.map((a) => [a.label, a.end, a.sum]).sort(), [['Leo / Skates', 0, 0], ['Leo / Spend', 300, 300], ['Leo / skates (2)', 400, 400], ["Leo / '=x", 100, 100], ["Leo / ''=x", 200, 200], ['Maya (maya2) / Spend', 700, 700], ['Maya / Spend', 500, 500], ['A / B / C', 10, 10], ['A / B / C (2)', 20, 20]].sort());
   await f.app.close();
 });
 
@@ -1888,6 +1888,24 @@ test('an assistant cannot find out whether a name belongs to a child it was not 
   await f.app.close();
 });
 
+test('writing the same words as someone else never uncovers theirs', async () => {
+  const f = await family(), text = 'Ball for Leo'; await f.mom.act('add', { child: f.m, amount: 100, jar: 'spend', note: text }); await f.mom.act('addGoal', { child: f.m, name: text, target: 900 }); await f.mom.act('addChore', { title: text, every: 'week', pay: 100, kids: [f.m] }); await f.maya.act('request', { amount: 50, jar: 'spend', note: text });
+  const key = (await f.mom.call('/api/assistants/key', { name: 'T', level: 'write', free: 200, kids: [f.m], password: PW })).key, see = async () => { const o = (await tool(f, key, 'family_overview')).children[0]; return { h: (await tool(f, key, 'money_history', { child: 'Maya' })).newest_first.map((x) => x.description), g: o.goals.map((x) => x.name), c: o.chores.map((x) => x.title), w: o.waiting_for_a_parent.map((x) => x.what) }; }, no = 'Ball for another child';
+  assert.deepEqual(await see(), { h: [no], g: [no], c: [no], w: [no] });
+  // Now it writes exactly the same words everywhere it can. Its own show as written, and nobody else's change.
+  await tool(f, key, 'add_goal', { child: 'Maya', name: text, target: 5 }); await tool(f, key, 'add_chore', { title: text, children: ['Maya'], pays: 1, how_often: 'every week' }); await tool(f, key, 'add_money', { child: 'Maya', amount: 1, description: text }); await tool(f, key, 'add_money', { child: 'Maya', amount: 5, description: text });
+  assert.deepEqual(await see(), { h: [text, no], g: [no, text], c: [no, text], w: [no, text] });
+  // Undoing each, approving the request, and paying both chores keeps every record with whoever wrote it.
+  for (const g of (await f.mom.state()).log.slice(0, 2).map((x) => x.grp)) await f.mom.act('undo', { grp: g }); await f.mom.act('approveRequest', { id: (await f.mom.state()).requests.find((x) => x.assistant).id });
+  const [theirs, mine] = (await f.mom.state()).chores; await tool(f, key, 'mark_chore_done', { child: 'Maya', chore_id: theirs.id, version: (await tool(f, key, 'family_overview')).children[0].chores[0].version }); await f.mom.act('approveChore', { id: theirs.id }); await f.maya.act('finishChore', { id: mine.id }); await f.mom.act('approveChore', { id: mine.id });
+  assert.deepEqual([...new Set((await see()).h)].sort(), [text, no, `Chore: ${text}`, `Chore: ${no}`, `Undo: ${text}`, `Undo: ${no}`].sort()); const paid = (await tool(f, key, 'money_history', { child: 'Maya', jar: 'Spend' })).newest_first.filter((x) => x.description.startsWith('Chore')).map((x) => x.description); assert.deepEqual(paid, [`Chore: ${text}`, `Chore: ${no}`]);
+  // A chore keeps saying who added it after a parent renames it, but the new name is the parent's.
+  const p = (await f.mom.state()).plans[1]; await f.mom.act('editChore', { ...p, title: 'Help Leo' }); assert.equal((await f.mom.state()).plans[1].assistant, 'T'); assert.ok(!JSON.stringify(await tool(f, key, 'family_overview')).includes('Help Leo'));
+  // The version of a chore can't be used to check guesses at a title.
+  const c = (await f.mom.state()).chores[0], v = (await tool(f, key, 'family_overview')).children[0].chores[0].version, seen = f.app.bank.turnsFor({ id: f.m, role: 'child' })[0].seen; assert.ok(c && v !== createHash('sha256').update(seen).digest('hex').slice(0, 12));
+  await f.app.close();
+});
+
 test('jars that look the same to an assistant are never mixed up', async () => {
   const f = await family(); await f.mom.act('addChild', kid({ name: 'Ada', username: 'ada', password: '552817' })); for (const n of ["Leo's gift", "Ada's gift"]) await f.mom.act('addJar', { child: f.m, name: n, kind: 'save', color: 'teal' });
   await f.mom.act('editJar', { child: f.m, jar: 'save', name: 'College', color: 'blue' }); await f.mom.act('addJar', { child: f.m, name: 'Save', kind: 'save', color: 'red' });
@@ -1896,6 +1914,12 @@ test('jars that look the same to an assistant are never mixed up', async () => {
   for (const [i, j] of jars.entries()) assert.equal(j.id, `id:${real[i].key}`); const second = jars.filter((j) => j.name === "another child's gift")[1]; await tool(f, key, 'add_goal', { child: 'Maya', name: 'Ball', target: 5, jar: second.id }); assert.equal((await f.mom.state()).goals[0].jar, second.id.slice(3)); assert.equal(real.find((j) => j.key === second.id.slice(3)).name, "Ada's gift");
   // "Save" means the jar called Save now, not the one that used to be.
   await tool(f, key, 'add_goal', { child: 'Maya', name: 'Bike', target: 5, jar: 'Save' }); assert.equal(real.find((j) => j.key === 'save').name, 'College'); assert.notEqual((await f.mom.state()).goals[1].jar, 'save');
+  await f.app.close();
+});
+
+test('two accounts with the same company each have their own daily limit', async () => {
+  const f = await family(); await f.mom.act('add', { child: f.m, amount: 9000, jar: 'spend' }); const w = { level: 'write', free: 1000, kids: [f.m] }, buy = (x, amount) => tool(f, x.t.access_token, 'record_spending', { child: 'Maya', amount, description: 'x' });
+  const one = await connected(f, { ...w, name: 'Mine' }); assert.equal((await buy(one, 10)).recorded, true); const two = await connected(f, { ...w, name: 'Theirs' }); assert.equal((await buy(two, 10)).recorded, true); assert.equal((await buy(one, 1)).waiting, true); assert.equal((await buy(two, 1)).waiting, true);
   await f.app.close();
 });
 

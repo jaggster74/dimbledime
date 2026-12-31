@@ -75,8 +75,8 @@ export class Bank {
     out[p.spend === 0 ? Object.keys(p).reduce((a, k) => (p[k] > p[a] ? k : a)) : 'spend'] += left;
     return out;
   }
-  post(child, parts, why, kind, { by = null, day = this.today(), reverses = null, key = null, grp = randomUUID(), batch = null, other = null, assistant = this.via } = {}) {
-    for (const [j, c] of Object.entries(parts)) if (c) this.run('INSERT INTO ledger (grp, child, jar, amount, note, day, kind, by_user, reverses, schedule_key, batch, other, assistant) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', grp, child, j, c, why, day, kind, by, reverses, key, batch, other, assistant);
+  post(child, parts, why, kind, { by = null, day = this.today(), reverses = null, key = null, grp = randomUUID(), batch = null, other = null, assistant = this.via, author = null } = {}) {
+    for (const [j, c] of Object.entries(parts)) if (c) this.run('INSERT INTO ledger (grp, child, jar, amount, note, day, kind, by_user, reverses, schedule_key, batch, other, assistant, author) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', grp, child, j, c, why, day, kind, by, reverses, key, batch, other, assistant, author);
   }
   // Money from one child to a brother, sister or parent. Both sides share one group, so Undo reverses both.
   // Parents hold the real money, so paying a parent only takes it out of the child's jar.
@@ -214,7 +214,7 @@ export class Bank {
     return this.all('SELECT * FROM chores WHERE active = 1 ORDER BY id').flatMap((c) => {
       if (this.choreKids(c).length < 2 || c.every === 'once') return [];
       const from = !inSeason(c, t) ? t : c.every === 'month' ? nextMonth(t) : this.week(t).end, d = this.opens(c, from);
-      return dayNo(d) - dayNo(from) <= 7 && this.whose(c, d) === child ? [{ title: c.title, day: d }] : [];
+      return dayNo(d) - dayNo(from) <= 7 && this.whose(c, d) === child ? [{ id: c.id, title: c.title, day: d }] : [];
     });
   }
 
@@ -232,7 +232,7 @@ export class Bank {
     const log = groups.slice(0, n).map(({ first, ...g }) => ({ ...g, assistant: g.assistant ? this.one('SELECT name FROM assistants WHERE id = ?', g.assistant).name : null, undone: !!g.undone, thanks: this.all('SELECT u.id, u.name FROM thanks t JOIN users u ON u.id = t.user WHERE t.grp = ?', g.grp), parts: this.all('SELECT j.name AS jar, l.amount FROM ledger l JOIN jars j ON j.child = l.child AND j.key = l.jar WHERE l.grp = ? AND l.child = ? ORDER BY l.id', g.grp, g.child) }));
     return {
       me, today: this.today(), kids, log, more: groups.length > n,
-      chores: this.turnsFor(me), plans: parent ? this.plans() : [], coming: parent ? [] : this.coming(me.id), weekDay: this.setting('week_day'),
+      chores: this.turnsFor(me), plans: parent ? this.plans() : [], coming: parent ? [] : this.coming(me.id).map(({ id, ...x }) => x), weekDay: this.setting('week_day'),
       goals: this.all(`SELECT x.id, x.child, x.jar, x.name, x.target, (SELECT name FROM assistants WHERE id = x.assistant) AS assistant FROM goals x${live} WHERE 1=1${mine} ORDER BY x.id`),
       requests: this.all(`SELECT x.id, x.child, x.kind, x.jar, x.to_user AS "to", x.amount, x.note, (SELECT name FROM assistants WHERE id = x.assistant) AS assistant FROM requests x${live} WHERE x.status = 'waiting'${mine} ORDER BY x.id`),
       answers: parent ? [] : this.all("SELECT id, kind, amount, paid, note, reply, status, answered FROM requests WHERE child = ? AND assistant IS NULL AND status IN ('approved','declined') AND answered >= ? ORDER BY answered DESC, id DESC LIMIT 5", me.id, plus(this.today(), -14)),
@@ -511,15 +511,15 @@ const ACTIONS = {
     const r = request(b, a.id), c = a.amount === undefined ? r.amount : cents(a.amount);
     if (c > r.amount) no(`They asked for ${usd(r.amount)}. You can approve that much or less.`);
     if (r.kind === 'send') sent(b, b.child(r.child), b.person(r.to_user), c, r.note, r.jar, me.id);
-    else if (r.kind === 'spend') { b.covers(r.child, r.jar, c); b.post(r.child, { [r.jar]: -c }, r.note, 'spend', { by: me.id, assistant: r.assistant }); }
-    else b.post(r.child, { [r.jar]: c }, (r.assistant ? '' : r.kind === 'back' ? 'Paid back: ' : 'Earned: ') + r.note, 'add', { by: me.id, assistant: r.assistant });
+    else if (r.kind === 'spend') { b.covers(r.child, r.jar, c); b.post(r.child, { [r.jar]: -c }, r.note, 'spend', { by: me.id, assistant: r.assistant, author: r.assistant }); }
+    else b.post(r.child, { [r.jar]: c }, (r.assistant ? '' : r.kind === 'back' ? 'Paid back: ' : 'Earned: ') + r.note, 'add', { by: me.id, assistant: r.assistant, author: r.assistant });
     answer(b, r, 'approved', c, a.reply); if (r.ask) askEnds(b, r.ask, 'paid');
   } },
   declineRequest: { who: P, run(b, me, a) { const r = request(b, a.id); answer(b, r, 'declined', null, a.reply); if (r.ask) askEnds(b, r.ask, 'declined'); } },
 
   addChore: { who: P, run(b, me, a) {
     const { v, kids } = chorePlan(b, a);
-    const c = Number(b.run('INSERT INTO chores (title, pay, cost, every, days, from_month, to_month, shift, assistant) VALUES (?,?,?,?,?,?,?,?,?)', ...v, b.via).lastInsertRowid);
+    const c = Number(b.run('INSERT INTO chores (title, pay, cost, every, days, from_month, to_month, shift, assistant, author) VALUES (?,?,?,?,?,?,?,?,?,?)', ...v, b.via, b.via).lastInsertRowid);
     setKids(b, c, kids); b.deal();
   } },
   // The turn to do now follows the new plan. Work that is waiting, finished or late stays as it
@@ -530,7 +530,7 @@ const ACTIONS = {
     if (a.seen !== now.seen) no(CHANGED, 409);
     const { v, kids } = chorePlan(b, a);
     if ([now.title, now.pay, now.cost, now.every, now.days, now.from, now.to, ...now.kids].join('\n') === [...v.slice(0, 7), ...kids].join('\n')) return; // nothing changed
-    if (v[0] !== c.title) b.run('UPDATE chores SET assistant = NULL WHERE id = ?', c.id); // the name is a parent's words now, not an assistant's
+    if (v[0] !== c.title) b.run('UPDATE chores SET author = NULL WHERE id = ?', c.id); // the name is a parent's words now, not an assistant's
     // Only the name, pay or cost: the rotation and whose turn it is stay exactly as they are.
     if ([now.every, now.days, now.from, now.to, ...now.kids].join() === [...v.slice(3, 7), ...kids].join()) {
       b.run('UPDATE chores SET title = ?, pay = ?, cost = ? WHERE id = ?', ...v.slice(0, 3), c.id);
@@ -574,7 +574,7 @@ const ACTIONS = {
   finishChore: { who: C, run(b, me, a) { if (b.one('SELECT child FROM turns WHERE id = ?', id(a.id))?.child !== me.id) no('Chore not found.', 404); turnIs(b, turn(b, a, ['todo']), 'waiting'); b.run('UPDATE turns SET assistant = ? WHERE id = ?', b.via, a.id); } },
   // Sent back, the same child has through tomorrow to finish it, even if its time has run out or turns have changed.
   redoChore: { who: P, run(b, me, a) { const c = turn(b, a, ['waiting']); b.child(c.child); b.run('UPDATE turns SET extra = ? WHERE id = ?', plus(b.today(), 2), c.id); turnIs(b, c, 'todo'); } },
-  approveChore: { who: P, run(b, me, a) { const c = turn(b, a, ['waiting']); b.post(c.child, b.split(b.pcts(b.child(c.child).id), c.pay), 'Chore: ' + c.title, 'chore', { by: me.id, assistant: c.assistant ?? b.one('SELECT assistant FROM chores WHERE id = ?', c.chore).assistant }); turnIs(b, c, 'paid'); } },
+  approveChore: { who: P, run(b, me, a) { const c = turn(b, a, ['waiting']), from = b.one('SELECT assistant, author FROM chores WHERE id = ?', c.chore); b.post(c.child, b.split(b.pcts(b.child(c.child).id), c.pay), 'Chore: ' + c.title, 'chore', { by: me.id, assistant: c.assistant ?? from.assistant, author: from.author }); turnIs(b, c, 'paid'); } },
   // The child pays whoever did it instead: a brother or sister, or a parent. $0 just marks it missed.
   missChore: { who: P, run(b, me, a) {
     const c = turn(b, a, ['todo', 'waiting', 'late']), k = b.child(c.child), amount = cents(a.amount, 0), to = a.to ? b.child(a.to) : null;
@@ -598,7 +598,7 @@ const ACTIONS = {
     for (const k of kids) {
       const theirs = rows.filter((r) => r.child === k);
       for (const r of theirs) b.run('UPDATE jars SET active = 1 WHERE child = ? AND key = ?', k, r.jar); // money can't land in a closed jar
-      b.post(k, Object.fromEntries(theirs.map((r) => [r.jar, -r.amount])), 'Undo: ' + theirs[0].note, theirs[0].kind, { by: me.id, reverses: rows[0].grp, grp });
+      b.post(k, Object.fromEntries(theirs.map((r) => [r.jar, -r.amount])), 'Undo: ' + theirs[0].note, theirs[0].kind, { by: me.id, reverses: rows[0].grp, grp, author: theirs[0].author });
     }
   } },
   // Takes back a whole import with one opposite entry per jar.

@@ -13,7 +13,7 @@ const money = (c) => (c < 0 ? '-' : '') + Math.floor(Math.abs(c) / 100) + '.' + 
 
 // The import tells accounts apart by these names, so two children, or a jar and a closed one before it, never share one.
 function labels(db) {
-  const taken = new Set(), kids = new Map(), jars = new Map(), plain = (...l) => l.map((x) => words(x)).join(' / ').toLowerCase().replace(/\s+/g, ' ');
+  const taken = new Set(), kids = new Map(), jars = new Map(), plain = (...l) => l.map((x) => words(x).slice(1, -1)).join(' / ').toLowerCase().replace(/\s+/g, ' ');
   const pick = (base, extra, key) => { let t = base, n = 2; while (taken.has(key(t))) { t = n === 2 && extra ? `${base} (${extra})` : `${base} (${n})`; n++; } taken.add(key(t)); return t; };
   for (const u of db.prepare("SELECT id, name, username FROM users WHERE role = 'child' ORDER BY id").all()) kids.set(u.id, pick(u.name, u.username, (t) => plain(t)));
   for (const j of db.prepare('SELECT child, key, name FROM jars ORDER BY child, rowid').all()) jars.set(`${j.child}|${j.key}`, pick(j.name, null, (t) => plain(kids.get(j.child), t)));

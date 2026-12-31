@@ -297,10 +297,13 @@ const MIGRATIONS = [
     swapped_from TEXT -- the refresh token this one came from
   );
   CREATE TABLE assistant_clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, uris TEXT NOT NULL, secret_hash TEXT, at INTEGER NOT NULL);
+  -- "assistant" is which one did it. "author" is which one chose the words, blank when a person did.
   ALTER TABLE ledger ADD COLUMN assistant INTEGER REFERENCES assistants(id);
+  ALTER TABLE ledger ADD COLUMN author INTEGER REFERENCES assistants(id);
   ALTER TABLE requests ADD COLUMN assistant INTEGER REFERENCES assistants(id);
   ALTER TABLE turns ADD COLUMN assistant INTEGER REFERENCES assistants(id);
   ALTER TABLE chores ADD COLUMN assistant INTEGER REFERENCES assistants(id); -- who added it
+  ALTER TABLE chores ADD COLUMN author INTEGER REFERENCES assistants(id);
   ALTER TABLE goals ADD COLUMN assistant INTEGER REFERENCES assistants(id);
   `,
 ];
