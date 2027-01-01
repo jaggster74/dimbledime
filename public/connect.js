@@ -6,7 +6,7 @@ const query = location.search, asked = Object.fromEntries(new URLSearchParams(qu
 let typed = ''; // the password from signing in here, so it isn't asked for twice
 
 async function call(path, data) {
-  let r; try { r = await fetch(path, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}); } catch { throw new Error("Can't reach Dimbledime. Reload this page."); }
+  let r; try { r = await fetch(path, { redirect: 'error', ...(data && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) }); } catch { throw new Error("Can't reach Dimbledime. Reload this page."); }
   // The app marks everything it sends. Anything else came from something in front of it, whatever it looks like.
   const lost = () => { throw new Error("Can't reach Dimbledime. Reload this page."); }, v = r.headers.has('x-dimbledime') ? await r.json().catch(lost) : lost();
   if (!r.ok) throw new Error(v.error || 'Something went wrong.');

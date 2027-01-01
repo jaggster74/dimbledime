@@ -435,6 +435,8 @@ const request = (b, v) => { const r = b.one('SELECT * FROM requests WHERE id = ?
 const answer = (b, r, status, paid, reply) => b.run('UPDATE requests SET status = ?, paid = ?, reply = ?, answered = ? WHERE id = ?', status, paid, note(reply, null), b.today(), r.id);
 const ask = (b, v, st) => { const q = b.one('SELECT * FROM asks WHERE id = ?', id(v)) || no('Not found.', 404); if (!st.includes(q.status)) no('Someone already handled that.', 409); return q; };
 const askEnds = (b, i, status) => b.run('UPDATE asks SET status = ?, answered = ? WHERE id = ?', status, b.today(), i);
+// A jar's form says what it started from, so it can't undo a change someone made meanwhile.
+const unchanged = (j, seen) => { if (['name', 'color', 'rate'].some((x) => seen?.[x] !== j[x])) no(`${j.name} changed since you opened this. Close it, reload the page and try again.`, 409); };
 const sentToday = (b, k) => b.one("SELECT COALESCE(-SUM(amount),0) AS c FROM ledger WHERE child = ? AND by_user = ? AND kind = 'send' AND amount < 0 AND reverses IS NULL AND day = ?", k, k, b.today()).c;
 // A child paying someone: at once if it's within the daily limit, otherwise a parent decides.
 const childPays = (b, k, to, c, why, jar, askId = null) => {
@@ -469,8 +471,7 @@ const ACTIONS = {
     if (me.role === 'child' && FIRST.some(([key]) => key === j.key)) no('Only a parent can change that jar.', 403);
     if (b.jars(k.id).some((x) => x.key !== j.key && x.name.toLowerCase() === name.toLowerCase())) no('There is already a jar with that name.', 409);
     if (a.rate !== undefined && me.role !== 'parent') no('Only a parent can set interest.', 403);
-    // The form says what it started from, so it can't undo a change someone made meanwhile.
-    if ((a.seen !== undefined || a.rate !== undefined) && ['name', 'color', 'rate'].some((x) => a.seen?.[x] !== j[x])) no(`${j.name} changed since you opened this. Close it and open it again.`, 409);
+    unchanged(j, a.seen);
     b.run('UPDATE jars SET name = ?, color = ? WHERE child = ? AND key = ?', name, color(a.color), k.id, j.key);
     if (a.rate !== undefined) b.setRates(k.id, { [j.key]: a.rate });
   } },
@@ -480,6 +481,7 @@ const ACTIONS = {
     if (b.balance(k.id, j.key)) no('Move the money out first.', 409);
     if (j.pct) no('A parent needs to take this jar out of the allowance split first.', 409);
     if (b.one("SELECT 1 FROM requests WHERE child = ? AND jar = ? AND status = 'waiting'", k.id, j.key)) no('A request for this jar is still waiting.', 409);
+    unchanged(j, a.seen);
     b.run('DELETE FROM goals WHERE child = ? AND jar = ?', k.id, j.key);
     b.run('UPDATE jars SET active = 0 WHERE child = ? AND key = ?', k.id, j.key);
   } },

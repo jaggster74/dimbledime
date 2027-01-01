@@ -28,6 +28,7 @@ async function boot(dir = mkdtempSync(join(tmpdir(), 'jar-')), at = '2026-12-22T
     const act = async (action, args) => {
       const list = { finishChore: 'chores', approveChore: 'chores', redoChore: 'chores', missChore: 'chores', removeChore: 'plans', editChild: 'kids' }[action];
       if (list && !('seen' in args)) args = { ...args, seen: (await state())[list]?.find((x) => x.id === (args.id ?? args.child))?.seen };
+      if (['editJar', 'closeJar'].includes(action) && !('seen' in args)) { const j = (await state()).kids.find((x) => x.id === args.child)?.jars.find((x) => x.key === args.jar); args = { ...args, seen: j && { name: j.name, color: j.color, rate: j.rate } }; }
       return call('/api/act', { action, args });
     };
     return { call, act, state };
@@ -1997,7 +1998,9 @@ test('each jar has its own interest, and only a parent sets it', async () => {
   const old = await S(); await jar(f.mom, 'Camp', 1.5); assert.equal((await f.mom.act('editChild', { child: f.m, seen: old.seen, name: 'Maya', allowance: 0, weekday: 6, monthly: false, split: old.split, rates: { [key.Camp]: 1 } })).status, 409); // another parent changed it
   // The jar's own form can't undo another parent's change either, or leave out what it started from.
   const form = { child: f.m, jar: key.Camp, name: 'Camp', color: 'green' }, seen = { name: 'Camp', color: 'green', rate: 1.5 };
-  assert.equal((await f.mom.act('editJar', { ...form, rate: 5, seen })).status, 200); assert.equal((await f.mom.act('editJar', { ...form, rate: 3, seen })).status, 409); assert.equal((await f.mom.act('editJar', { ...form, name: 'Trip', seen })).status, 409); assert.equal((await f.mom.act('editJar', { ...form, rate: 3 })).status, 409);
+  assert.equal((await f.mom.act('editJar', { ...form, rate: 5, seen })).status, 200); assert.equal((await f.mom.act('editJar', { ...form, rate: 3, seen })).status, 409); assert.equal((await f.mom.act('editJar', { ...form, name: 'Trip', seen })).status, 409); for (const o of [{ rate: 3 }, { name: 'Trip' }, {}]) assert.equal((await f.mom.act('editJar', { ...form, ...o, seen: undefined })).status, 409);
+  for (const s of [undefined, seen]) assert.equal((await f.mom.act('closeJar', { child: f.m, jar: key.Camp, seen: s })).status, 409);
+  assert.ok(key.Camp in (await S()).bal); assert.equal((await S()).jars.find((j) => j.key === key.Camp).name, 'Camp');
   assert.equal((await rates()).Camp, 5); assert.equal((await jar(f.mom, 'Camp', 1.5)).status, 200);
   // Forms left open from before the update are refused, not saved without their interest.
   const { rates: gone, ...before } = kid({ name: 'Ben', username: 'ben', rate: 3 }); assert.equal((await f.mom.act('addChild', before)).status, 409); assert.equal(await edit({ rate: 3 }), 409);

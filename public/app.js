@@ -21,7 +21,8 @@ function unreachable(banner, data) {
 }
 async function call(path, data, file) {
   let r;
-  try { r = await fetch(path, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}); }
+  // The app never redirects these. Following one could bring back a marked answer to a different question.
+  try { r = await fetch(path, { redirect: 'error', ...(data && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) }); }
   catch {
     if (await proxySignIn()) {
       // Only a page load can show the proxy's sign-in page. Wait if a form is open, so nothing typed is lost.
@@ -36,8 +37,9 @@ async function call(path, data, file) {
     unreachable(LOST, data);
   }
   // The app marks everything it sends. Anything else came from something in front of it, whatever it looks like.
-  if (!r.headers.has('x-dimbledime')) unreachable(isDown(r) ? DOWN : LOST, data);
-  if (file && r.ok) return $('off').hidden = true, { name: /filename="([^"]+)"/.exec(r.headers.get('content-disposition'))?.[1] ?? 'dimbledime', blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
+  const name = /^attachment; filename="([^"]+)"/.exec(r.headers.get('content-disposition') ?? '')?.[1]; // only on a download
+  if (!r.headers.has('x-dimbledime') || (r.ok && !!name !== !!file)) unreachable(isDown(r) ? DOWN : LOST, data);
+  if (name) return $('off').hidden = true, { name, blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
   const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
   $('off').hidden = true;
   if (r.status === 401 && S?.me) { S = {}; $('dlg').close(); setTimeout(load); }
@@ -158,6 +160,8 @@ function jarPage(P) {
       + `<div class="btns" style="margin-top:14px">${P ? btn('add', id, 'Add money', 1) + btn('spent', id, 'Record spending') : ''}${P || !FIRST.includes(J.key) ? btn('editjar', id, 'Rename or change') : ''}</div>`
       + `<div class="pick" role="group" aria-label="Show">${tabs}</div>${rows ? rows + '</div>' : `<p class="soft" style="margin-top:16px">${t || 'Nothing yet.'}</p>`}${v.more ? `<p style="margin-top:14px">${btn('jarmore', '', 'Show older')}</p>` : ''}` };
 }
+// What a jar's form started from, so it can't undo a change someone else made meanwhile.
+const seenJar = (j) => ({ name: j.name, color: j.color, rate: j.rate });
 // Which jars earn interest, such as "Save 2%, Camp 1%".
 const earning = (k) => k.jars.filter((j) => j.rate).map((j) => `${esc(j.name)} ${j.rate}%`).join(', ');
 // What going below zero means for this child right now.
@@ -337,9 +341,9 @@ const A = {
   editjar(i) {
     const [c, key] = i.split(':'), k = kid(c), j = k.jars.find((x) => x.key === key);
     const P = S.me.role === 'parent';
-    open(`Change ${j.name}`, inp('name', 'Name', j.name, 'maxlength="24" autocomplete="off"') + colors(j.color) + (P ? inp('rate', 'Monthly interest, % (0 for none)', j.rate, num) : '') + (FIRST.includes(key) ? '' : `<p style="margin-top:14px">${btn('closejar', i, 'Close this jar')}</p>`), 'Save', () => act('editJar', { child: +c, jar: key, seen: { name: j.name, color: j.color, rate: j.rate }, name: val('name'), color: val('color'), ...(P && pc('rate') !== j.rate && { rate: pc('rate') }) }, 'Saved'));
+    open(`Change ${j.name}`, inp('name', 'Name', j.name, 'maxlength="24" autocomplete="off"') + colors(j.color) + (P ? inp('rate', 'Monthly interest, % (0 for none)', j.rate, num) : '') + (FIRST.includes(key) ? '' : `<p style="margin-top:14px">${btn('closejar', i, 'Close this jar')}</p>`), 'Save', () => act('editJar', { child: +c, jar: key, seen: seenJar(j), name: val('name'), color: val('color'), ...(P && pc('rate') !== j.rate && { rate: pc('rate') }) }, 'Saved'));
   },
-  closejar(i) { const [c, key] = i.split(':'), j = kid(c).jars.find((x) => x.key === key); $('dlg').close(); open(`Close ${j.name}?`, '<p>Its history is kept. The jar has to be empty first, so move any money out.</p>', 'Close jar', () => act('closeJar', { child: +c, jar: key }, 'Jar closed')); },
+  closejar(i) { const [c, key] = i.split(':'), j = kid(c).jars.find((x) => x.key === key); $('dlg').close(); open(`Close ${j.name}?`, '<p>Its history is kept. The jar has to be empty first, so move any money out.</p>', 'Close jar', () => act('closeJar', { child: +c, jar: key, seen: seenJar(j) }, 'Jar closed')); },
   finish: (i) => act('finishChore', chosen(i), 'Nice work. Waiting for a parent.'),
   redo: (i) => act('redoChore', chosen(i), 'Sent back'),
   approve: (i) => act('approveChore', chosen(i), 'Chore paid'),
