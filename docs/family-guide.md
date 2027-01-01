@@ -63,7 +63,7 @@ Every child starts with Spend, Save and Give. You or your child can add more, up
 - **Saving for something:** a camera, camp or a trip. It starts with the same interest as Save, and can have its own goal. To send part of each allowance there, choose **Settings > Edit** beside the child.
 - **A side hustle:** money from mowing lawns or selling crafts, kept apart from everything else. It shows what came in, what went out and what was made. It stays out of the allowance split.
 
-To close a jar, empty it first, then tap it and choose **Close this jar**. Its history is kept.
+To close a jar, empty it and remove its goals first, then tap it and choose **Close this jar**. Its history is kept.
 
 ### Interest for each jar
 

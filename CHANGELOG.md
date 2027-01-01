@@ -17,6 +17,7 @@ The version you have is at the bottom of **Settings** in the app. In versions be
 - AI assistants see the interest of each jar, instead of one rate for savings.
 - The app no longer trusts any answer that Dimbledime itself didn't send, so a message from a proxy can't pass for a saved change or a backup.
 - If two parents change the same jar at once, the second is asked to open it again.
+- A jar with a goal can't be closed until the goal is removed. Closing it used to delete the goal.
 
 ## 0.10.1 (2026-12-31)
 

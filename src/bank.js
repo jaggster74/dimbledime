@@ -481,8 +481,8 @@ const ACTIONS = {
     if (b.balance(k.id, j.key)) no('Move the money out first.', 409);
     if (j.pct) no('A parent needs to take this jar out of the allowance split first.', 409);
     if (b.one("SELECT 1 FROM requests WHERE child = ? AND jar = ? AND status = 'waiting'", k.id, j.key)) no('A request for this jar is still waiting.', 409);
+    if (b.one('SELECT 1 FROM goals WHERE child = ? AND jar = ?', k.id, j.key)) no('This jar still has a goal. Remove the goal first.', 409); // maybe added since the form was opened
     unchanged(j, a.seen);
-    b.run('DELETE FROM goals WHERE child = ? AND jar = ?', k.id, j.key);
     b.run('UPDATE jars SET active = 0 WHERE child = ? AND key = ?', k.id, j.key);
   } },
 

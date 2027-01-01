@@ -39,7 +39,7 @@ async function call(path, data, file) {
   // The app marks everything it sends. Anything else came from something in front of it, whatever it looks like.
   const name = /^attachment; filename="([^"]+)"/.exec(r.headers.get('content-disposition') ?? '')?.[1]; // only on a download
   if (!r.headers.has('x-dimbledime') || (r.ok && !!name !== !!file)) unreachable(isDown(r) ? DOWN : LOST, data);
-  if (name) return $('off').hidden = true, { name, blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
+  if (r.ok && file && name) return $('off').hidden = true, { name, blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
   const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
   $('off').hidden = true;
   if (r.status === 401 && S?.me) { S = {}; $('dlg').close(); setTimeout(load); }
@@ -343,7 +343,7 @@ const A = {
     const P = S.me.role === 'parent';
     open(`Change ${j.name}`, inp('name', 'Name', j.name, 'maxlength="24" autocomplete="off"') + colors(j.color) + (P ? inp('rate', 'Monthly interest, % (0 for none)', j.rate, num) : '') + (FIRST.includes(key) ? '' : `<p style="margin-top:14px">${btn('closejar', i, 'Close this jar')}</p>`), 'Save', () => act('editJar', { child: +c, jar: key, seen: seenJar(j), name: val('name'), color: val('color'), ...(P && pc('rate') !== j.rate && { rate: pc('rate') }) }, 'Saved'));
   },
-  closejar(i) { const [c, key] = i.split(':'), j = kid(c).jars.find((x) => x.key === key); $('dlg').close(); open(`Close ${j.name}?`, '<p>Its history is kept. The jar has to be empty first, so move any money out.</p>', 'Close jar', () => act('closeJar', { child: +c, jar: key, seen: seenJar(j) }, 'Jar closed')); },
+  closejar(i) { const [c, key] = i.split(':'), j = kid(c).jars.find((x) => x.key === key); $('dlg').close(); open(`Close ${j.name}?`, '<p>Its history is kept. The jar has to be empty first, so move any money out and remove its goals.</p>', 'Close jar', () => act('closeJar', { child: +c, jar: key, seen: seenJar(j) }, 'Jar closed')); },
   finish: (i) => act('finishChore', chosen(i), 'Nice work. Waiting for a parent.'),
   redo: (i) => act('redoChore', chosen(i), 'Sent back'),
   approve: (i) => act('approveChore', chosen(i), 'Chore paid'),

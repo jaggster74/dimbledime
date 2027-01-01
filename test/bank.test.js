@@ -2028,3 +2028,28 @@ test('everything the app sends is marked as its own', async () => {
   for (const r of [await fetch(f.base + '/api/state'), await fetch(f.base + '/api/history', { headers: { cookie } }), await fetch(f.base + '/api/nope'), await post('/api/act', '{}'), await post('/api/act', 'not json'), await post('/api/backup', JSON.stringify({ password: PW })), await post('/api/backup', JSON.stringify({ password: 'wrong' })), await fetch(f.base + '/oauth/authorize')]) { assert.equal(r.headers.get('x-dimbledime'), '1', r.url + ' ' + r.status); await r.arrayBuffer(); }
   await f.app.close();
 });
+
+test('a jar with a goal stays open, so a goal just added is never lost', async () => {
+  const f = await family(); await f.mom.act('addJar', { child: f.m, name: 'Camp', kind: 'save', color: 'green' }); const k = async () => (await f.mom.state()).kids[0], key = (await k()).jars.at(-1).key, goals = async () => (await f.mom.state()).goals.filter((g) => g.child === f.m);
+  const seen = { name: 'Camp', color: 'green', rate: 2 }; assert.equal((await f.maya.act('addGoal', { child: f.m, jar: key, name: 'Tent', target: 5000 })).status, 200);
+  assert.equal((await f.mom.act('closeJar', { child: f.m, jar: key, seen })).status, 409); assert.equal((await goals()).length, 1); assert.ok((await k()).jars.some((j) => j.key === key));
+  assert.equal((await f.maya.act('removeGoal', { id: (await goals())[0].id })).status, 200); assert.equal((await f.mom.act('closeJar', { child: f.m, jar: key, seen })).status, 200);
+  await f.app.close();
+});
+
+// Runs the page's own call() against made-up answers.
+test('the page accepts only real answers from the app', async () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), code = src.slice(src.indexOf('// Server\n'), src.indexOf('// At most one automatic reload')), els = {}, $ = (i) => (els[i] ??= {}); let answer, asked;
+  const call = new Function('$', 'S', 'fetch', 'load', 'typing', 'I', 'mayReload', 'location', code + '; return call;')($, {}, async (path, o) => { asked = o; return answer(path, o); }, () => {}, () => false, null, () => false, {});
+  const r = (status, body, h = {}) => () => new Response(body, { status, headers: h }), own = { 'x-dimbledime': '1', 'content-type': 'application/json' }, attached = { ...own, 'content-disposition': 'attachment; filename="a.db"' };
+  const save = (a) => { answer = a; return call('/api/act', { action: 'x' }); }, file = (a) => { answer = a; return call('/api/backup', {}, true); }, lost = /may not have been saved/;
+  // Real ones.
+  assert.deepEqual(await save(r(200, '{"ok":true}', own)), { ok: true }); assert.equal($('off').hidden, true); assert.equal(asked.redirect, 'error'); assert.equal(asked.method, 'POST');
+  assert.equal((await file(r(200, 'data', attached))).name, 'a.db'); await assert.rejects(save(r(409, '{"error":"Changed"}', own)), /Changed/); await assert.rejects(file(r(403, '{"error":"Wrong password"}', own)), /Wrong password/); await assert.rejects(save(r(503, '{"error":"Busy"}', own)), /Busy/);
+  // From something in front of the app, or the wrong kind of answer.
+  for (const [s, b, h] of [[200, '{}'], [200, '{"ok":true}', { 'content-type': 'application/json' }], [200, '<h1>Maintenance</h1>', { 'content-type': 'text/html' }], [502, '{"error":"x"}'], [503, 'x'], [200, 'data', { 'content-disposition': attached['content-disposition'] }]]) for (const go of [save, file]) { await assert.rejects(go(r(s, b, h)), lost, `${s} ${b}`); assert.equal($('off').hidden, false); assert.match($('off').textContent, s > 500 ? /being updated or is off/ : /Can't reach/); }
+  await assert.rejects(save(r(200, '{"ok":tr', own)), lost); await assert.rejects(save(r(200, 'data', attached)), lost); await assert.rejects(file(r(200, '{"ok":true}', own)), lost);
+  for (const go of [save, file]) { await assert.rejects(go(r(503, 'data', attached))); await assert.rejects(go(r(503, '{"error":"Busy"}', attached)), /Busy/); await assert.rejects(go(() => { throw new TypeError('redirect'); }), lost); }
+  // Cloudflare Access wants a new sign-in.
+  await assert.rejects(save((path) => { if (path === '/health') return { type: 'opaqueredirect' }; throw new TypeError('redirect'); }), /sign-in expired/);
+});
