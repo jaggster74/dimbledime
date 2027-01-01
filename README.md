@@ -62,7 +62,7 @@ Open `http://YOUR-SERVER:8420`. [Run it on your own server](docs/server.md) cove
 
 ## Privacy
 
-The app has no analytics and contacts no outside services. Installing it downloads the image from GitHub or Docker, and nothing about your family is sent. If a parent connects an AI assistant, that assistant can read the records of the children they picked. It stores first names or nicknames, usernames, hashed passwords and the ledger. Children can see only their own records, plus the first names of others in the family so they can pay them. Archiving someone hides their records but does not erase them, and a parent can restore them.
+The app has no analytics and contacts no outside services. Installing it downloads the image from GitHub or Docker, and nothing about your family is sent. If a parent connects an AI assistant, that assistant can read the records of the children they picked. Dimbledime stores first names or nicknames, usernames, hashed passwords and the ledger. Children can see only their own records, plus the first names of others in the family so they can pay them. Archiving someone hides their records but does not erase them, and a parent can restore them.
 
 ## Not included yet
 
