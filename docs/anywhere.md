@@ -42,7 +42,7 @@ Tailscale's free plan is for personal use, with a limit on how many people can j
 6. Open a terminal in your Dimbledime folder and run:
 
    ```
-   docker compose up -d --build
+   docker compose up -d
    ```
 
 7. Open that address on a phone with Wi-Fi turned off.
@@ -87,7 +87,7 @@ You need a domain name that's already set up in Cloudflare.
 3. In your Dimbledime folder, run:
 
    ```
-   docker compose up -d --build
+   docker compose up -d
    docker compose ps
    ```
 

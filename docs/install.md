@@ -27,7 +27,7 @@ Docker Desktop is the program that runs Dimbledime. It's free for personal use.
 
 ## 2. Download Dimbledime
 
-1. On Dimbledime's GitHub page, choose the green **Code** button, then **Download ZIP**.
+1. Open [the newest release](https://github.com/jaggster74/dimbledime/releases/latest). Under **Assets**, choose **Source code (zip)**.
 2. Unzip it. On Windows, right-click the file and choose **Extract All**.
 3. Move the unzipped folder somewhere you'll find it again, such as Documents.
 4. Open the folder until you can see a file called `compose.yml`. Some computers put a folder inside a folder.
@@ -95,10 +95,10 @@ ls compose.yml
 Paste this and press Enter:
 
 ```
-docker compose up -d --build
+docker compose up -d
 ```
 
-The first time takes a few minutes. **You're done when** it says `Started`.
+The first time takes a few minutes while it downloads. **You're done when** it says `Started`. If it says it can't download the image, it builds its own, which takes a little longer.
 
 ## 6. Get your setup code
 
@@ -116,7 +116,7 @@ On the same computer, open this address in a browser:
 http://localhost:8420
 ```
 
-![The first-time setup screen](images/setup.png)
+<img src="images/setup.png" alt="The first-time setup screen" width="320">
 
 Type the setup code, your first name, a username and a password of at least 10 characters. Save the password somewhere safe, such as a password manager.
 

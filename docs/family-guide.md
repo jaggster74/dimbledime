@@ -6,6 +6,10 @@ You keep the real money. Dimbledime keeps count of how much of it belongs to eac
 
 When your child spends $6 of their own money at a store, you pay, then take $6 out of their jar in the app. When Grandma gives them $20, you keep the cash and add $20.
 
+A red number at the bottom of the screen means something is waiting for you.
+
+The jars show roughly how much is in each. More coins means more money, and a full one holds $500 or more.
+
 ## Add a child
 
 1. Choose **Settings**, then **Add a child**.
@@ -37,18 +41,20 @@ Choose **Settings > Add a parent**. They can do everything you can. Do this even
 | --- | --- |
 | Add birthday or gift money | **Home > Add money** |
 | Take out what they spent | **Home > Record spending** |
-| Move money between a child's jars | **Home > Move** |
-| Send one child's money to another | **Home > Send to…** |
+| Move money between a child's jars | **Home**, the **…** button, then **Move money** |
+| Send one child's money to another | **Home**, **…**, then **Send to a brother or sister** |
 | See what went in and out of a jar | Tap the jar on **Home** |
-| Add a jar | **Home > Add a jar** |
+| Add a jar | **Home**, **…**, then **Add a jar** |
 | Rename or recolor a jar | Tap the jar, then **Rename or change** |
 | Let a child go below zero | **Settings > Edit** beside the child. See [Going below zero](#going-below-zero) |
 | Approve or refuse a request | **Home**, under **Needs your OK** |
+| Approve several chores at once | **Approve all**, under **Needs your OK** |
 | Approve less than they asked for | **Change**, beside the request |
 | Add a chore | **Chores > Add a chore**. See [Chores](#chores) |
-| Change or remove a chore | **Chores > All chores > Edit** |
-| Deal with a missed chore | **Chores > Missed** |
-| Fix a mistake | **Activity > Undo** |
+| Change or remove a chore | **Chores > All chores**, then **Edit** |
+| Mark a chore as missed | **Chores**, **…** beside it, then **Mark as missed** |
+| See one child's history | **Activity**, then their name |
+| Fix a mistake | **Activity**, tap the entry, then **Undo this** |
 | Change an allowance or a forgotten PIN | **Settings > Edit** beside the child |
 
 **Undo** doesn't erase anything. It adds an opposite entry, so the history always shows what happened.
@@ -61,7 +67,7 @@ Every child starts with Spend, Save and Give. You or your child can add more, up
 
 - **Spending on something:** clothes or games, for example. It can take part of each allowance, and starts with no interest.
 - **Saving for something:** a camera, camp or a trip. It starts with the same interest as Save, and can have its own goal. To send part of each allowance there, choose **Settings > Edit** beside the child.
-- **A side hustle:** money from mowing lawns or selling crafts, kept apart from everything else. It shows what came in, what went out and what was made. It stays out of the allowance split.
+- **A side hustle:** money from mowing lawns or selling crafts, kept apart from everything else. Once it's been used, **Home** shows what came in, what went out and what was made. It stays out of the allowance split.
 
 To close a jar, empty it and remove its goals first, then tap it and choose **Close this jar**. Its history is kept.
 
@@ -82,7 +88,7 @@ The limit starts at $10 a day for each child. Change it in **Settings > Family r
 
 Children see each other's first names so they can choose who to pay. They never see each other's jars or balances.
 
-Your child can also choose **Ask for money**. The other person sees **Pay** or **No thanks**, and can be reminded once a day. To split a cost, such as a gift, tick everyone who's in and choose how to divide it. You can ask your children for money too, at the bottom of **Home**.
+Your child can also choose **More > Ask someone for money**. The other person sees **Pay** or **No thanks**, and can be reminded once a day. To split a cost, such as a gift, tick everyone who's in and choose how to divide it. You can ask your children for money too: on **Home**, tap **…** beside their name, then **Ask them for money**.
 
 In **Activity**, a child can tap **Say thanks** for money they received, or **Pay again** to repeat a payment.
 
@@ -107,7 +113,7 @@ Good to know:
 This also works with any spreadsheet saved as CSV that has dates and amounts. Add your children in Dimbledime first. It's easiest on a computer.
 
 1. In FamZoo, open **Bank > Accounts > Download**. Choose **CSV**, and the longest dates it offers.
-2. In Dimbledime, choose **Settings > Import a file** and pick the file. You can pick several at once.
+2. In Dimbledime, choose **Settings > Import history > Import a file** and pick the file. You can pick several at once.
 3. Check who each account belongs to. Dimbledime suggests a child and a jar, even when names are spelled differently. Skip any account you don't want, or make a new jar for it.
    - Once you pick a child, their other accounts are filled in too.
    - Card accounts are skipped, because that money is on the card and not with you. So are reward points. You can still add them by picking a child.
@@ -125,7 +131,7 @@ Good to know:
 
 ## Chores
 
-<img src="images/chores.png" alt="The Chores page, with three children who each have a different weekly chore" width="320">
+<img src="images/chores.png" alt="The chores page, with a chore to approve and each child's chores" width="320">
 
 Choose **Chores**, then **Add a chore**. Fill in what it is, who does it and what it pays. Use 0 for no pay.
 
@@ -159,7 +165,7 @@ Editing a chore doesn't change work that's already waiting for your OK. It's pai
 
 When you add a chore, you can set what it costs if it's missed. Nothing is charged automatically. You decide each time:
 
-1. Choose **Chores**, then **Missed**.
+1. Choose **Chores**, tap **…** beside the chore, then **Mark as missed**.
 2. Say who did it instead. A brother or sister gets the money in their Spend jar. If it was you, or nobody, the money comes back to you.
 3. Change the amount if you like. Use 0 to mark it missed for free.
 
@@ -167,14 +173,14 @@ If a chore with a cost isn't done in time, it moves to **Not done in time**. Cho
 
 ## What your child sees
 
-<img src="images/child-home.png" alt="A child's home screen with a side-hustle jar" width="320">
+<img src="images/child-home.png" alt="A child's page with five jars, one of them for a side hustle" width="320">
 
 Each child sees only their own jars. They can:
 
 - Ask to spend, and wait for your OK
 - Send money to a brother, sister or parent, or ask them for some
-- Choose **Add money** to be paid back for something, or to add money they earned and gave you
-- Add their own jars
+- Be paid back for something, or add money they earned and gave you, with **More > Tell a parent about money**
+- Add their own jars, with **More > Add a jar**
 - Move money between their own jars
 - Set a savings goal and watch it fill up
 - Mark a chore done, then get paid once you approve it
@@ -194,7 +200,7 @@ They can't add money without your OK, approve their own requests or see a brothe
 
 - Record spending the same day, before everyone forgets.
 - Pick one day a week to look at the jars together.
-- Download a full backup about once a month, in **Settings**, and keep it on another device. See **[Look after it](care.md)**.
+- Download a full backup about once a month, in **Settings > Downloads and backup**, and keep it on another device. See **[Look after it](care.md)**.
 
 ## Not included yet
 

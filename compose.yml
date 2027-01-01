@@ -1,8 +1,9 @@
 name: dimbledime
 services:
   dimbledime:
+    # Downloads this version ready-made. If it can't, or if you add --build, it's built from this folder.
+    image: ghcr.io/jaggster74/dimbledime:0.12.0
     build: .
-    image: dimbledime:0.11.0
     container_name: dimbledime
     restart: unless-stopped
     init: true

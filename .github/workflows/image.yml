@@ -1,0 +1,63 @@
+name: Image
+# When a release is published, builds the ready-made Docker image and puts it beside the code on GitHub.
+# It uses only GitHub's own short-lived token. It doesn't install or update anyone's Dimbledime.
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+jobs:
+  build:
+    if: github.actor == github.repository_owner # only the owner can start this
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest } # most PCs
+          - { arch: arm64, runner: ubuntu-24.04-arm } # newer Macs and Raspberry Pi
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The release, package.json and compose.yml name the same version
+        env: { TAG: "${{ github.event.release.tag_name }}" }
+        run: |
+          version=${TAG#v}
+          grep -q "\"version\": \"$version\"" package.json
+          grep -q "image: $IMAGE:$version\$" compose.yml
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm test
+      - run: docker build --pull --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.licenses=MIT" -t "$IMAGE:$VERSION-${{ matrix.arch }}" .
+      - name: It starts
+        run: |
+          docker run -d --name try --read-only --tmpfs /tmp --cap-drop ALL "$IMAGE:$VERSION-${{ matrix.arch }}"
+          for i in $(seq 30); do docker exec try node -e "fetch('http://127.0.0.1:8420/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))" && exit 0; sleep 1; done
+          docker logs try; exit 1
+      - name: Send it
+        env: { TOKEN: "${{ github.token }}" }
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION-${{ matrix.arch }}"
+  join:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: One name for both kinds of computer
+        env: { TAG: "${{ github.event.release.tag_name }}", TOKEN: "${{ github.token }}" }
+        run: |
+          version=${TAG#v}
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$version" -t "$IMAGE:latest" "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"

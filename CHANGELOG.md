@@ -4,6 +4,32 @@ What changed in each version of Dimbledime, newest first. Dates are when the ver
 
 The version you have is at the bottom of **Settings** in the app. In versions before 0.6.0, open `package.json` in your Dimbledime folder and look for `version`. To get a newer one, follow [Update](docs/care.md#update).
 
+## 0.12.0 (2027-01-01)
+
+**New**
+
+- **A simpler look.** Home shows each child's total, with smaller jars and fewer buttons. Less common jobs moved into a **…** menu.
+- **Approve all** finished chores in one step, after a list of what you're approving.
+- **Activity** can show one child, and groups entries by month. Tap an entry for its details and **Undo**.
+- Icons at the bottom of the screen, with a red number when something is waiting for you.
+- [A demo](https://jaggster74.github.io/dimbledime/) with a made-up family.
+- A ready-made Docker image for each release, so nothing has to be built. Add `--build` to build your own.
+
+**Changed**
+
+- Chores waiting for your OK say which child did them.
+- A full jar now holds $500 or more, not $80. Before, $80 and $300 looked the same.
+- Children's jars are on a light card, and their main page has four buttons with icons.
+- In **Settings**, imports, downloads and AI assistants fold away. **Archive** moved into the **…** menu.
+- Forms open at the bottom of the screen on phones, and you tap a color to pick it.
+- The README is shorter. Details for servers moved to [their own guide](docs/server.md).
+
+**Fixed**
+
+- On a shared device with two tabs open, a form or list a parent had left open could stay on screen after a child signed in from the other tab. Now every tab clears itself right away when someone signs in or out. Anything the first person started stops there, and the server refuses a request from a page that still shows someone else.
+
+Nothing about your records or the database changes.
+
 ## 0.11.0 (2026-12-31)
 
 **New**

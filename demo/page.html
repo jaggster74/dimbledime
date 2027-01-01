@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Dimbledime family demo</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Try Dimbledime, a free, self-hosted allowance app with money jars, chores and savings goals. It uses a made-up family, and nothing is saved.">
+<meta property="og:title" content="Try Dimbledime">
+<meta property="og:description" content="A free allowance app your family runs at home. Look around as a parent or a child.">
+<meta property="og:image" content="https://raw.githubusercontent.com/jaggster74/dimbledime/main/docs/images/social.png">
+<link rel="icon" href="favicon-48.png" type="image/png">
+<link rel="stylesheet" href="style.css">
+<style>
+#who{background:#21183d;color:#fff;padding:10px 0}
+#who p{font-size:14px}
+#who a{color:#ffcf33}
+#who .btns{margin-top:8px;gap:6px}
+#who button{background:transparent;color:inherit;border:2px solid currentColor;padding:4px 12px}
+#who button[aria-pressed=true]{background:#ffcf33;color:#21183d;border-color:#ffcf33}
+#who #reset{border-color:transparent;text-decoration:underline;padding-inline:6px}
+</style></head><body>
+<div id="who"><div class="wrap"><p>A demo with a made-up family. It runs in your browser, and nothing is saved. <a href="https://github.com/jaggster74/dimbledime" target="_blank" rel="noopener">Get Dimbledime</a></p><div class="btns" role="group" aria-label="See it as"><button type="button" data-i="0" aria-pressed="true">Sam, parent</button><button type="button" data-i="1">Maya</button><button type="button" data-i="2">Leo</button><button type="button" data-i="3">Ada</button><button type="button" id="reset">Start over</button></div></div></div>
+<!-- app --><p id="wait" class="wrap" style="padding-top:20px">Filling the jars…</p>
+<script src="sql-asm.js"></script>
+<script src="demo.js" type="module"></script>
+</body></html>

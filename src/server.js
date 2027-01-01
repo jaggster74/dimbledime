@@ -160,6 +160,10 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
       return send(res, 200, { ok: true });
     }
     if (!me) throw new Problem('Please sign in.', 401);
+    // The page says who it's showing. If another tab has signed someone else in since, what the first person
+    // started must not be done, or answered, as the second.
+    const as = req.headers['x-dimbledime-user'];
+    if (as && as !== String(me.id)) throw new Problem('Someone else is signed in now. Nothing was changed.', 412);
     if (route === 'GET /api/events') {
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
       res.write('data: hello\n\n');

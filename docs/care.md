@@ -6,7 +6,7 @@ Run every command on this page in a terminal opened in your Dimbledime folder, a
 
 Dimbledime saves a copy of its records once a day and keeps the last seven. They're on the same computer, so if it breaks, they're gone too. Keep a copy somewhere else, and make a new one about once a month.
 
-1. Sign in as a parent and open **Settings**.
+1. Sign in as a parent, open **Settings** and tap **Downloads and backup**.
 2. Beside **Full backup**, choose **Download**, then type your password.
 3. Move the file to another device, a USB stick or a private cloud folder.
 
@@ -22,7 +22,7 @@ docker compose cp dimbledime:/data/snapshots/. ./my-backups
 
 ## Get a spreadsheet
 
-In **Settings**, choose **Download** beside **Spreadsheet**. It lists every entry for every child, with the balance after each one, and opens in Excel or Google Sheets. Children can download their own.
+In **Settings > Downloads and backup**, choose **Download** beside **Spreadsheet**. It lists every entry for every child, with the balance after each one, and opens in Excel or Google Sheets. Children can download their own, in **Settings**.
 
 A spreadsheet can't be used to restore the app, because it leaves out chores, goals, sign-ins and settings. Use a full backup for that.
 
@@ -57,12 +57,12 @@ If it doesn't say `Restored`, stop and [get help](use-ai.md). The records from j
 
 1. Let everyone know. In **Settings**, under **Note to the family**, post something like "Updating at 8 PM." Nothing can be changed while the app is down, and it says so.
 2. [Back up](#back-up).
-3. Download the new version and unzip it into a **new** folder.
+3. Download [the newest release](https://github.com/jaggster74/dimbledime/releases/latest) and unzip it into a **new** folder.
 4. Copy your `.env` file from the old folder to the new one. On a Mac, press Command+Shift+Period to see it.
 5. Open a terminal in the new folder and run:
 
    ```
-   docker compose up -d --build
+   docker compose up -d
    ```
 
 6. Check the jars, and remove the note. Your records carry over, because Docker keeps them outside the folder.
@@ -93,7 +93,7 @@ Start with these three checks:
 
 1. Is the computer on, and is Docker Desktop running?
 2. Run `docker compose ps`. It should say `healthy`.
-3. If it doesn't, run `docker compose up -d --build` and wait a minute.
+3. If it doesn't, run `docker compose up -d` and wait a minute.
 
 | What you see | What to try |
 | --- | --- |

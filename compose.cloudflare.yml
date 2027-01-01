@@ -1,5 +1,5 @@
 # Optional: reach the app from anywhere through its own Cloudflare Tunnel.
-# See "Cloudflare Tunnel" in README.md before using this. Needs Compose 2.24.4 or later.
+# See "Cloudflare Tunnel" in docs/server.md before using this. Needs Compose 2.24.4 or later.
 services:
   dimbledime:
     ports: !reset [] # the tunnel is the only way in

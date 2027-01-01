@@ -2039,8 +2039,8 @@ test('a jar with a goal stays open, so a goal just added is never lost', async (
 
 // Runs the page's own call() against made-up answers.
 test('the page accepts only real answers from the app', async () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), code = src.slice(src.indexOf('// Server\n'), src.indexOf('// At most one automatic reload')), els = {}, $ = (i) => (els[i] ??= {}); let answer, asked;
-  const call = new Function('$', 'S', 'fetch', 'load', 'typing', 'I', 'mayReload', 'location', code + '; return call;')($, {}, async (path, o) => { asked = o; return answer(path, o); }, () => {}, () => false, null, () => false, {});
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), code = src.slice(src.indexOf('// Server'), src.indexOf('// At most one automatic reload')), els = {}, $ = (i) => (els[i] ??= {}); let answer, asked;
+  const call = new Function('$', 'S', 'fetch', 'load', 'typing', 'I', 'mayReload', 'location', 'people', code + '; return call;')($, {}, async (path, o) => { asked = o; return answer(path, o); }, () => {}, () => false, null, () => false, {}, 0);
   const r = (status, body, h = {}) => () => new Response(body, { status, headers: h }), own = { 'x-dimbledime': '1', 'content-type': 'application/json' }, attached = { ...own, 'content-disposition': 'attachment; filename="a.db"' };
   const save = (a) => { answer = a; return call('/api/act', { action: 'x' }); }, file = (a) => { answer = a; return call('/api/backup', {}, true); }, lost = /may not have been saved/;
   // Real ones.
@@ -2052,4 +2052,52 @@ test('the page accepts only real answers from the app', async () => {
   for (const go of [save, file]) { await assert.rejects(go(r(503, 'data', attached))); await assert.rejects(go(r(503, '{"error":"Busy"}', attached)), /Busy/); await assert.rejects(go(() => { throw new TypeError('redirect'); }), lost); }
   // Cloudflare Access wants a new sign-in.
   await assert.rejects(save((path) => { if (path === '/health') return { type: 'opaqueredirect' }; throw new TypeError('redirect'); }), /sign-in expired/);
+});
+
+// Runs the page's own load() with one person after another signed in, as when another tab changes who it is.
+test('the page drops everything the last person had open when someone else signs in', async () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), part = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); assert.ok(i >= 0 && j > i, a); return src.slice(i, j); };
+  const els = {}, $ = (i) => (els[i] ??= { open: false, close() { this.open = false; } }); let now, drawn, tab;
+  const page = new Function('$', 'call', 'draw', 'BroadcastChannel', `let S = null, J = null, I = null, only = 0, limit = 60, tab = 'home', submit = null, live = null; const unfolded = new Set(), newer = () => {}, listen = () => {}, fetchJar = async () => {};
+    ${part('// Drop everything the last person had open', '// The server was updated while')}
+    ${part('async function readFiles', 'function sortImport')} const parseCsv = (t) => t, readTable = () => ({ head: [], map: {}, body: [] }), sortImport = () => {};
+    return { load, gone, readFiles, pick: () => { I = { step: 'pick' }; }, who: () => S?.me?.id, use: () => { J = { c: 1 }; I = {}; only = 2; limit = 260; tab = 'log'; submit = () => {}; unfolded.add('ai'); }, left: () => ({ J, I, only, limit, tab, submit, open: unfolded.size }) };`)($, () => now(), () => { drawn = true; }, class { constructor() { tab = this; } });
+  const pat = { me: { id: 1, role: 'parent' } }, maya = { me: { id: 2, role: 'child' } }, fresh = { J: null, I: null, only: 0, limit: 60, tab: 'home', submit: null, open: 0 };
+  const show = () => { page.use(); $('dlg').open = true; $('dt').textContent = 'Jeans'; $('fields').innerHTML = $('main').innerHTML = 'Leo, $18.99'; $('toast').textContent = 'Approved'; $('err').textContent = ''; };
+  const kept = () => [$('dlg').open, $('dt').textContent, $('fields').innerHTML, $('main').innerHTML, $('toast').textContent];
+  const as = (v) => { now = async () => v; }; as(pat); await page.load(); show(); await page.load(); assert.equal($('dlg').open, true); assert.equal(page.left().tab, 'log'); // the same person keeps their place
+  for (const next of [maya, pat, { setup: false }, maya]) { as(next); drawn = false; await page.load(); assert.deepEqual(kept(), [false, '', '', '', '']); assert.deepEqual(page.left(), fresh); assert.ok(drawn); show(); }
+  // Another tab changed the account, and the server can't be reached. Nothing of the last person's shows while waiting, or after.
+  as(pat); await page.load(); show(); $('nav').innerHTML = 'Home'; $('hero').innerHTML = 'You owe the kids $40.00'; now = async () => { throw new Error("Can't reach it"); };
+  tab.onmessage(); for (let i = 0; i < 3; i++) { assert.deepEqual(kept(), [false, '', '', '', '']); assert.deepEqual([$('nav').innerHTML, $('hero').innerHTML, page.who()], ['', '<h1>Dimbledime</h1>', undefined]); await page.load(); }
+  // An answer for the last person that was already on its way is ignored.
+  let late; now = () => new Promise((f) => { late = f; }); const waiting = page.load(); page.gone(); late(pat); await waiting; assert.equal(page.who(), undefined);
+  // A file the last person picked finishes loading after someone else signed in, or after they closed the import.
+  for (const leave of [async () => { as(maya); await page.load(); }, async () => page.pick()]) {
+    as(pat); await page.load(); page.pick(); let done; const reading = page.readFiles([{ name: 'a.csv', size: 9, text: () => new Promise((f) => { done = f; }) }]); await leave(); const before = page.left().I; done('Leo,18.99'); assert.equal(await reading, false); assert.equal(page.left().I, before);
+  }
+  as(pat); await page.load(); page.pick(); assert.equal(await page.readFiles([{ name: 'a.csv', size: 9, text: async () => 'x' }]), true); assert.equal(page.left().I.step, 'match');
+});
+
+test('work one person started is never done or answered as the next', async () => {
+  const f = await family(), cookie = async (username, password) => (await fetch(f.base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password }) })).headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  const pat = await cookie('pat', PW), id = (await f.mom.state()).me.id, go = (path, as, body) => fetch(f.base + path, { method: body ? 'POST' : 'GET', headers: { cookie: pat, 'content-type': 'application/json', ...(as && { 'x-dimbledime-user': String(as) }) }, body: body && JSON.stringify(body) });
+  const add = { action: 'add', args: { child: f.m, amount: 100, jar: 'save' } }, had = (await f.mom.state()).kids[0].bal.save;
+  for (const [path, body] of [['/api/act', add], ['/api/history'], [`/api/jar?child=${f.m}&jar=save`], ['/api/backup', { password: PW }], ['/api/password', { current: PW, password: 'another long one' }], ['/api/assistants/open', {}], ['/api/logout', {}]]) assert.equal((await go(path, f.m, body)).status, 412, path);
+  assert.equal((await f.mom.state()).kids[0].bal.save, had); assert.equal((await go('/api/state', f.m)).status, 200); // who it is now can always be asked
+  for (const as of [id, undefined]) assert.equal((await go('/api/act', as, add)).status, 200); assert.equal((await f.mom.state()).kids[0].bal.save, had + 200); assert.equal((await go('/api/history', id)).status, 200);
+  await f.app.close();
+
+  // The page's side: its own call(), act() and Approve all, when the person changes while an answer is on its way.
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), part = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); assert.ok(i >= 0 && j > i, a); return src.slice(i, j); };
+  const els = {}, $ = (i) => (els[i] ??= {}), sent = []; let reply, run;
+  const page = new Function('$', 'fetch', 'open', 'said', `let people = 0, S = { me: { id: 1 }, chores: [1, 2, 3].map((id) => ({ id, status: 'waiting', seen: 's', title: 't', child: 9, pay: 50 })) }; const say = (m) => said.push(m), load = async () => true, gone = () => { people++; S = null; }, kid = () => ({ name: 'Leo' }), esc = String, usd = String, money = () => '';
+    ${part('// Server', '// At most one automatic reload')} ${part('const act = async', 'function say(')} const A = { ${part('  okall() {', '  async older()')} };
+    return { call, act, A, next: (id) => { people++; S = { me: { id }, chores: [] }; }, people: () => people };`);
+  const said = [], p = page($, async (path, o) => { sent.push([path, o.headers['X-Dimbledime-User']]); return reply(); }, (t, h, ok, fn) => { run = fn; }, said), ok = () => new Response('{"ok":true}', { headers: { 'x-dimbledime': '1', 'content-type': 'application/json' } });
+  p.A.okall(); reply = () => { p.next(2); return ok(); }; await assert.rejects(run()); assert.deepEqual(sent, [['/api/act', 1]]); assert.deepEqual(said, []); // stopped after the one on its way
+  await assert.rejects(p.act('add', {}, 'Money added')); assert.deepEqual(said, []);
+  reply = () => { p.next(3); return new Response('date,note', { headers: { 'x-dimbledime': '1', 'content-disposition': 'attachment; filename="a.csv"' } }); }; await assert.rejects(p.call('/api/history', undefined, true)); // not saved
+  reply = ok; sent.length = 0; await p.act('add', {}, 'Money added'); assert.deepEqual([sent, said], [[['/api/act', 3]], ['Money added']]);
+  reply = () => new Response('{"error":"Someone else"}', { status: 412, headers: { 'x-dimbledime': '1' } }); const was = p.people(); await assert.rejects(p.call('/api/act', {})); assert.equal(p.people(), was + 1); // the server noticed first
 });

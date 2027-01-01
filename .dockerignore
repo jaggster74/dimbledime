@@ -6,3 +6,4 @@ docs
 *.db*
 *.md
 compose.yaml
+demo
