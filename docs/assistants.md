@@ -43,7 +43,7 @@ Tools that run on your own computer, such as Claude Code, can use your home or T
    | --- | --- |
    | Claude | On the web, open your connectors, then **Add**, **Custom**, **Web**. Choose **Sign in now**, and **Register automatically** if it asks. |
    | Grok | Go to grok.com/connectors, then **New Connector**, then **Custom**. |
-   | Grok Bot | Open **Connect apps**, then **Add a custom connector**. |
+   | Grok Bot | In a chat with your bot, type "Add a custom MCP server called dimbledime at" and the address. Check the address it shows, choose **Add it**, then **Authorize**. Every bot on your account can then use it. |
    | Gemini | On a computer, open gemini.google.com, then **Settings**, **Connected Apps**, **Add a custom app**. Google limits this to some accounts and countries. |
    | ChatGPT | On the web, open **Plugins**, then **+**, then **Add custom MCP server**. Choose **OAuth**. Some plans can only read. |
 

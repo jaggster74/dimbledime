@@ -11,6 +11,10 @@ The version you have is at the bottom of **Settings** in the app. In versions be
 - While Dimbledime is being updated or is off, the app says so and catches up by itself when it's back. Before, people could see "Something went wrong" or an error page.
 - **Note to the family,** in **Settings**. A parent can post a short note that everyone sees for a day, such as "Updating at 8 PM."
 
+**Fixed**
+
+- Grok Bot and Cursor were refused when they tried to sign in, because they list an app address beside their web one.
+
 **Changed**
 
 - Chores no longer use up a number, or write to the disk, each time the app checks for new ones.

@@ -1681,6 +1681,22 @@ test('an assistant signs in the way the standard says, once per code, and only w
   await f.app.close();
 });
 
+test('Grok Bot and Cursor can sign in with each address they list', async () => {
+  const f = await family(), all = ['cursor://anysphere.cursor-mcp/oauth/callback', 'https://www.cursor.com/agents/mcp/oauth/callback', 'http://localhost:8787/callback']; await f.mom.call('/api/assistants/open', {});
+  const r = await register(f, { redirect_uris: all, client_name: 'Cursor' }); assert.equal(r.status, 201, r.error); assert.deepEqual(r.redirect_uris, all);
+  for (const [uri, known, site] of [[all[0], 'Grok Bot or Cursor', 'the Cursor app'], [all[1], 'Grok Bot or Cursor', 'www.cursor.com'], [all[2], null, 'this computer']]) {
+    const p = pkce(), asked = { client_id: r.client_id, redirect_uri: uri, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256', state: 'xyz', resource: f.base + '/mcp' };
+    const x = await f.mom.call('/api/assistants/ask?' + new URLSearchParams(asked)); assert.deepEqual([x.known, x.site], [known, site]);
+    const y = await f.mom.call('/api/assistants/approve', { asked, name: 'Grok Bot', level: 'read', kids: [f.m], password: PW }); assert.ok(y.to.startsWith(uri + '?code='), y.to);
+    const t = await tokens(f, { grant_type: 'authorization_code', code: new URL(y.to).searchParams.get('code'), code_verifier: p.v, client_id: r.client_id, redirect_uri: uri }); assert.equal((await tool(f, t.access_token, 'family_overview')).error, null);
+  }
+  // Addresses that can't be used are left out, and can't be asked for afterwards.
+  const q = await register(f, { redirect_uris: ['myapp://cb', CLAUDE, 'cursor://evil/oauth/callback'] }); assert.deepEqual(q.redirect_uris, [CLAUDE]);
+  for (const redirect_uri of ['myapp://cb', 'cursor://evil/oauth/callback', all[0]]) assert.equal((await f.mom.call('/api/assistants/ask?' + new URLSearchParams({ client_id: q.client_id, redirect_uri, response_type: 'code', code_challenge: pkce().c, code_challenge_method: 'S256' }))).status, 400);
+  assert.equal((await register(f, { redirect_uris: ['cursor://anysphere.cursor-mcp/other'] })).error, 'invalid_redirect_uri');
+  await f.app.close();
+});
+
 test('programs on a computer may change port, and assistants that want a secret get one', async () => {
   const f = await family(), local = (n) => `http://127.0.0.1:${n}/callback`; await f.mom.call('/api/assistants/open', {});
   const r = await register(f, { redirect_uris: [local(1111)], token_endpoint_auth_method: 'client_secret_basic', client_name: 'Tool' }), p = pkce(), ask = (o) => f.mom.call('/api/assistants/approve', { asked: { client_id: r.client_id, redirect_uri: local(2222), response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256', ...o }, name: 'Tool', level: 'read', kids: [f.m], password: PW });
