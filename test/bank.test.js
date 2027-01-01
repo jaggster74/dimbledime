@@ -2039,7 +2039,7 @@ test('a jar with a goal stays open, so a goal just added is never lost', async (
 
 // Runs the page's own call() against made-up answers.
 test('the page accepts only real answers from the app', async () => {
-  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), code = src.slice(src.indexOf('// Server\n'), src.indexOf('// At most one automatic reload')), els = {}, $ = (i) => (els[i] ??= {}); let answer, asked;
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), code = src.slice(src.indexOf('// Server'), src.indexOf('// At most one automatic reload')), els = {}, $ = (i) => (els[i] ??= {}); let answer, asked;
   const call = new Function('$', 'S', 'fetch', 'load', 'typing', 'I', 'mayReload', 'location', code + '; return call;')($, {}, async (path, o) => { asked = o; return answer(path, o); }, () => {}, () => false, null, () => false, {});
   const r = (status, body, h = {}) => () => new Response(body, { status, headers: h }), own = { 'x-dimbledime': '1', 'content-type': 'application/json' }, attached = { ...own, 'content-disposition': 'attachment; filename="a.db"' };
   const save = (a) => { answer = a; return call('/api/act', { action: 'x' }); }, file = (a) => { answer = a; return call('/api/backup', {}, true); }, lost = /may not have been saved/;

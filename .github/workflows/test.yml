@@ -24,6 +24,18 @@ jobs:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
       - run: npm test
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node demo/build.mjs
   container:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -41,6 +53,14 @@ jobs:
           docker compose -f compose.yml -f compose.cloudflare.yml config > /tmp/cf.yml
           if grep -q 'published:' /tmp/cf.yml; then echo "a port is published"; exit 1; fi
           grep -q 'CLIENT_IP_HEADER: CF-Connecting-IP' /tmp/cf.yml
+      - name: Starts from this folder when there's no ready-made image to download
+        run: |
+          cp .env.example .env
+          sed 's#^\( *image: .*\):[0-9.]*$#\1:0.0.0-none#' compose.yml > /tmp/none.yml
+          grep -q ':0.0.0-none' /tmp/none.yml
+          docker compose -f /tmp/none.yml --project-directory . up -d --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8420/health
+          docker compose -f /tmp/none.yml --project-directory . down -v
       - name: Build and start with a data folder
         run: |
           sudo install -d -o 1000 -g 1000 -m 700 /tmp/data

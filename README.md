@@ -1,14 +1,53 @@
-# Dimbledime
+<p align="center"><img src="public/icon-192.png" alt="Dimbledime's icon: a smiling coin in a purple wizard hat" width="112"></p>
 
-A self-hosted allowance tracker for families. Each child has Spend, Save and Give jars, and can add more for savings or a side hustle. Parents set a weekly or monthly allowance, approve chores and requests, and can pay interest, with a rate for each jar. Children can pay and ask each other. History can be imported from FamZoo or a spreadsheet.
+<h1 align="center">Dimbledime</h1>
 
-It tracks money that parents hold. It never holds, moves or connects to real money.
+<p align="center"><b>A free allowance app your family runs at home.</b><br>
+Kids watch their money pile up in jars. You hold the real money, and the app keeps count.</p>
+
+<p align="center"><a href="https://jaggster74.github.io/dimbledime/"><b>Try the demo</b></a> &nbsp;·&nbsp; <a href="docs/install.md">Install it</a> &nbsp;·&nbsp; <a href="docs/README.md">Guides</a> &nbsp;·&nbsp; <a href="CHANGELOG.md">What's new</a></p>
+
+<p align="center">
+<img src="docs/images/child-home.png" alt="A child's page, with five jars of colored coins" width="30%">
+<img src="docs/images/parent-home.png" alt="A parent's page, with each child's jars and total" width="30%">
+<img src="docs/images/chores.png" alt="The chores page, with chores to approve and whose turn it is" width="30%">
+</p>
+
+## What it does
+
+- **Jars.** Every child has Spend, Save and Give, and can add more, such as clothes, camp or a side hustle.
+- **Allowance that pays itself,** weekly or monthly, split between the jars the way you choose.
+- **Chores** that repeat, take turns between kids, and pay once you approve them.
+- **Interest you set for each jar,** so saving pays off.
+- **Asking and sending.** Kids ask before they spend, pay each other, and split a cost.
+- **Goals** that fill up as they save.
+- **Borrowing, if you allow it,** with a limit and interest, to learn what it costs.
+- **Your history comes along.** Import from FamZoo or any spreadsheet, and download everything whenever you like.
+- **AI assistants, if you want them.** Connect Claude, Grok, Gemini or ChatGPT, and choose what each can see and do.
+
+It works in any browser, and can be installed like an app on phones. It doesn't hold, move or connect to real money, has no ads or tracking, and contacts no outside services by itself.
+
+## Is it for you?
+
+It's a good fit if you have a computer that can stay on, and you're happy to hold the money yourself. If you want a debit card for your kids, or a company to call when something breaks, choose a commercial service instead.
 
 > **This is an early version.** One family has used it, and it hasn't had a professional security audit. Keep it on your home network, or put a second sign-in in front of it, and keep backups.
 
-![A parent's home screen, with two things to approve and a child's jars](docs/images/parent-home.png)
+## Get started
 
-**New to this? Start with [the step-by-step guides](docs/README.md).** They're written for people who have never run a server, and show how an AI assistant can help. The rest of this page is for people who know Docker.
+**Never run a server?** Follow [the step-by-step install](docs/install.md). Allow about an hour. You only need to copy and paste, and an AI assistant can help if you get stuck.
+
+**Know Docker?** Download the [newest release](https://github.com/jaggster74/dimbledime/releases/latest), then, in its folder:
+
+```sh
+cp .env.example .env             # set your time zone
+docker compose up -d
+docker compose logs dimbledime   # shows the first-time setup code
+```
+
+Open `http://YOUR-SERVER:8420`. [Run it on your own server](docs/server.md) covers HTTPS, proxies, tunnels, backups and sign-in protection.
+
+## Guides
 
 | Guide | For |
 | --- | --- |
@@ -18,90 +57,16 @@ It tracks money that parents hold. It never holds, moves or connects to real mon
 | [Use it away from home](docs/anywhere.md) | Tailscale or Cloudflare, and installing on phones |
 | [Connect an AI assistant](docs/assistants.md) | Let Claude, Grok, Gemini or ChatGPT read the jars |
 | [Get help from an AI assistant](docs/use-ai.md) | What to say, and what never to share |
+| [Run it on your own server](docs/server.md) | Settings and details for people who know Docker |
 | [How it works](docs/project.md) | Design decisions and ideas for later |
-| [Revision history](CHANGELOG.md) | What changed in each version |
-
-## Start it
-
-You need Docker with Compose.
-
-```sh
-cp .env.example .env      # set your time zone
-docker compose up -d --build
-docker compose logs dimbledime   # shows the first-time setup code
-```
-
-Open `http://YOUR-SERVER:8420`, enter the setup code and create the first parent account. Then add your children in Settings.
-
-Without a `SETUP_CODE`, the code changes each time the app restarts. It stops working once a parent account exists.
-
-## Settings
-
-Everything is set with environment variables, listed in [`.env.example`](.env.example). `GET /health` returns `{"ok":true}` when the app and its database are working, for use by monitoring.
-
-## HTTPS, reverse proxies and tunnels
-
-Over plain HTTP, passwords and PINs cross your network unencrypted, and phones can't install the app. Put it behind Tailscale Serve, Caddy, Traefik, Cloudflare Tunnel or similar, and set `PUBLIC_URL` to the `https://` address. Cookies are then always marked Secure, so signing in over plain HTTP stops working.
-
-Without `PUBLIC_URL`, the app relies on the proxy to pass the original `Host` header and set `X-Forwarded-Proto`.
-
-If the address can be reached from the internet, put another sign-in in front of it, such as Cloudflare Access. A stranger's wrong guesses can lock an account to new browsers for up to a day, though browsers that have signed in before keep working.
-
-### Cloudflare Tunnel
-
-`compose.cloudflare.yml` runs a separate tunnel just for this app. No port is opened on the server.
-
-**Set up Cloudflare Access before the tunnel's address goes live.** Without it, the sign-in page is open to the whole internet.
-
-1. In Cloudflare Zero Trust, create an Access application for the address you'll use, with a policy that allows only your family's email addresses. A long session, up to a month, means fewer sign-ins on children's devices.
-2. Create a tunnel and give it that address, pointing to `http://dimbledime:8420`. In the tunnel's settings for that address, turn on **Protect with Access** and choose the application from step 1. The tunnel then refuses visitors who haven't passed Access, even if the Access application is later removed or set up wrong.
-3. In `.env`, set `PUBLIC_URL`, `CLOUDFLARED_IMAGE` and `TUNNEL_TOKEN`, and uncomment `COMPOSE_FILE`. Then run `docker compose up -d --build`.
-4. Open the address in a private window. You should see Cloudflare's sign-in, not the app's. Then run `docker compose ps` and check that no port is published for `dimbledime`. If one is, `COMPOSE_FILE` is still commented out.
-
-Each person signs in to Access first, then to the app. When the Access sign-in expires, the app reloads to show it again, or offers a **Sign in again** button if something is typed in. Don't exempt `/health` from Access, because the app uses it to notice this. Cloudflare can see the traffic that passes through its tunnel.
-
-### AI assistants
-
-A parent can connect assistants that speak the Model Context Protocol. The endpoint is `/mcp`, with OAuth 2.1 (PKCE and dynamic client registration) or a key as a bearer token. The addresses answer 404 until a parent turns this on. Behind an extra sign-in such as Cloudflare Access, six addresses have to be let through. See [Connect an AI assistant](docs/assistants.md#let-assistants-through-cloudflare).
-
-## Backups
-
-Everything is in one SQLite file, `/data/dimbledime.db`. The app also writes a consistent copy to `/data/snapshots` once a day and keeps seven. Those are on the same disk, so keep one somewhere else too: a parent can choose **Settings > Full backup > Download**. Both kinds leave out signed-in devices, so everyone signs in again after a restore. A copy of `dimbledime.db` made by other backup software still has them. **Settings > Spreadsheet** downloads the history as CSV.
-
-To restore, stop the app, move `dimbledime.db`, `dimbledime.db-wal` and `dimbledime.db-shm` out of the data folder, copy a snapshot or a downloaded backup in as `dimbledime.db`, make sure user 1000 owns it, and start the app.
-
-## Forgotten password
-
-```sh
-docker compose exec dimbledime node src/reset-password.js USERNAME
-```
-
-This also clears a sign-in lock. A parent can do the same for a child by setting a new PIN in Settings.
-
-## Sign-in protection
-
-- Five wrong tries lock an account for 15 minutes, then 1, 4 and 24 hours. Locks survive a restart.
-- Browsers that have signed in to an account before are counted separately.
-- Each address gets 20 sign-in tries a minute from unknown browsers. Behind a proxy, set `CLIENT_IP_HEADER`, or every visitor shares one address and one of them can block sign-in from new browsers.
-- Unknown browsers' passwords are checked one at a time, in their own short line. A flood from many addresses at once can still hold up new browsers, which is another reason to put a sign-in in front of a public address.
-- PINs need at least 6 characters and can't be repeated or counting digits.
-
-## How the money works
-
-- Amounts are whole cents. A balance is always the sum of the child's ledger entries.
-- Ledger entries can't be edited or deleted. Undo adds an opposite entry.
-- Allowances arrive at the start of the chosen day. Interest is paid on the 1st, on each jar's balance at that moment. Each jar has its own rate.
-- If the server was off, missed payments are added once when it starts, dated on the day they were due.
-- No jar can go below zero, except Spend when a parent allows it, up to a limit for each child. Imports follow the same rule. Interest on money owed can take it a little past the limit.
-- Interest on money owed is charged on the 1st, before a monthly allowance.
 
 ## Privacy
 
-The app has no analytics and contacts no outside services. If a parent connects an AI assistant, that assistant can read the records of the children they picked. It stores first names or nicknames, usernames, hashed passwords and the ledger. Children can see only their own records, plus the first names of others in the family so they can pay them. Archiving someone hides their records but does not erase them, and a parent can restore them.
+The app has no analytics and contacts no outside services. Installing it downloads the image from GitHub or Docker, and nothing about your family is sent. If a parent connects an AI assistant, that assistant can read the records of the children they picked. It stores first names or nicknames, usernames, hashed passwords and the ledger. Children can see only their own records, plus the first names of others in the family so they can pay them. Archiving someone hides their records but does not erase them, and a parent can restore them.
 
 ## Not included yet
 
-Push notifications, family loans and shared bills. See [ideas for later](docs/project.md#ideas-for-later).
+Push notifications, family loans, shared bills, and other currencies or languages. See [ideas for later](docs/project.md#ideas-for-later).
 
 ## Development
 
@@ -115,6 +80,8 @@ git config core.hooksPath .githooks   # block .env files, databases, keys and pr
 
 The commit hook refuses `.env` files, databases, private keys and private network addresses. List your own hostnames and paths in `.private-words` to block those as well. That file is never committed.
 
+`node demo/build.mjs` makes [the demo](https://jaggster74.github.io/dimbledime/) from the app's own files, in `demo/site`.
+
 SQLite comes from Node's built-in module, which prints an "experimental" warning on some Node versions.
 
 ## Questions, ideas and problems
@@ -123,6 +90,6 @@ Open an issue, which is public, or use the private [feedback form](https://docs.
 
 ## License
 
-MIT. The bundled Fredoka and Nunito fonts are under the SIL Open Font License, in `public/fonts`.
+MIT. The bundled Fredoka and Nunito fonts are under the SIL Open Font License, in `public/fonts`. The demo also uses [sql.js](https://github.com/sql-js/sql.js), under the MIT license.
 
 Dimbledime is an independent project. It isn't connected with, or endorsed by, FamZoo or any other company it mentions.

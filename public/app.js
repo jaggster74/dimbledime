@@ -43,7 +43,7 @@ async function call(path, data, file) {
   const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
   $('off').hidden = true;
   if (r.status === 401 && S?.me) { S = {}; $('dlg').close(); setTimeout(load); }
-  if (!r.ok) throw Object.assign(new Error(v.error || 'Something went wrong.'), { status: r.status });
+  if (!r.ok || v.error) throw Object.assign(new Error(v.error || 'Something went wrong.'), { status: r.status });
   return v;
 }
 // A sign-in page in front of the app, such as Cloudflare Access, answers with a redirect once its own
@@ -364,7 +364,7 @@ const A = {
   doimport: () => runImport(false),
   unimport(i) { const x = S.imports.find((y) => y.id === +i); open('Undo this import?', `<p>This takes back all ${x.entries} entries from ${esc(x.file)}. Jars made during the import stay, and you can import the file again.</p>`, 'Undo import', () => act('undoImport', { id: +i }, 'Import undone')); },
   ask(i) { const k = kid(i); open('Ask to spend', inp('amt', 'How much?', '', num) + sel('jar', 'From', jopt(k, 1)) + inp('note', 'What is it?'), 'Send to parent', () => act('request', { amount: cents('amt'), jar: val('jar'), note: val('note') }, 'Sent to a parent')); watch(k); },
-  claim(i) { const k = kid(i); open('Add money', sel('kind', 'What happened?', [['earned', 'I earned money and gave it to a parent'], ['back', 'I paid for something, please pay me back']]) + inp('amt', 'How much?', '', num) + sel('jar', 'Put it in', jopt(k), k.jars.find((j) => j.kind === 'hustle')?.key) + inp('note', 'What was it for?'), 'Send to parent', () => act('request', { kind: val('kind'), amount: cents('amt'), jar: val('jar'), note: val('note') }, 'Sent to a parent')); },
+  claim(i) { const k = kid(i); open('Tell a parent about money', sel('kind', 'What happened?', [['earned', 'I earned money and gave it to a parent'], ['back', 'I paid for something, please pay me back']]) + inp('amt', 'How much?', '', num) + sel('jar', 'Put it in', jopt(k), k.jars.find((j) => j.kind === 'hustle')?.key) + inp('note', 'What was it for?'), 'Send to parent', () => act('request', { kind: val('kind'), amount: cents('amt'), jar: val('jar'), note: val('note') }, 'Sent to a parent')); },
   yes: (i) => act('approveRequest', { id: +i }, 'Approved'),
   part(i) { const a = S.requests.find((x) => x.id === +i); open('Approve a different amount', `<p>${wants(a, 1)}</p>` + inp('amt', `Approve how much? Up to ${usd(a.amount)}`, (a.amount / 100).toFixed(2), num) + inp('reply', 'Message (optional)', '', 'maxlength="80"'), 'Approve', () => act('approveRequest', { id: +i, amount: cents('amt'), reply: val('reply') }, 'Approved')); if (['spend', 'send'].includes(a.kind)) watch(kid(a.child), undefined, a.jar); },
   no(i) { const a = S.requests.find((x) => x.id === +i); open('Decline this?', `<p>${wants(a, 1)}</p>` + inp('reply', 'Tell them why (optional)', '', 'maxlength="80"'), 'Decline', () => act('declineRequest', { id: +i, reply: val('reply') }, 'Declined')); },

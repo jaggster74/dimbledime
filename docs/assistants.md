@@ -37,7 +37,7 @@ Tools that run on your own computer, such as Claude Code, can use your home or T
 
 ## 2. Connect it
 
-1. In Dimbledime, sign in as a parent and open **Settings**. Under **AI assistants**, choose **Connect an assistant**. You have 15 minutes.
+1. In Dimbledime, sign in as a parent and open **Settings**. Tap **AI assistants**, then choose **Connect an assistant**. You have 15 minutes.
 2. Copy the address it shows. It ends in `/mcp`.
 3. Add it in the assistant. Menus change often, so names may differ a little:
 
@@ -56,7 +56,7 @@ Only approve that page when you've just started connecting something yourself.
 
 ## Tools that use a key
 
-Command-line tools can sign in the same way, or use a key. In **Settings**, choose **Make a key**, and copy it when it's shown.
+Command-line tools can sign in the same way, or use a key. In **Settings > AI assistants**, choose **Make a key**, and copy it when it's shown.
 
 ```
 claude mcp add --transport http dimbledime YOUR-ADDRESS/mcp --header "Authorization: Bearer YOUR-KEY"
@@ -91,7 +91,7 @@ Assistants also stop when:
 
 If you restore a copy of the database made by other backup software, look at the list in **Settings** and disconnect anything you had already disconnected.
 
-If something looks wrong, disconnect it first, then use **Undo** in **Activity**.
+If something looks wrong, disconnect it first, then open **Activity**, tap each entry and choose **Undo this**.
 
 ## Let assistants through Cloudflare
 

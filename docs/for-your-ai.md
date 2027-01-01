@@ -8,7 +8,7 @@ The person you're helping may never have used a terminal. Give one step at a tim
 
 - A self-hosted family allowance tracker. It records money parents hold. It has no bank connection, cards or payments.
 - Plain Node with no npm packages, SQLite for storage and a browser front end. It runs as one container through Docker Compose.
-- There is no ready-made image to download. `docker compose up -d --build` builds it from this folder.
+- `docker compose up -d` downloads the ready-made image for this version, or builds it from this folder if it can't. Add `--build` to build it anyway, such as after changing the code.
 
 ## Facts to rely on
 
@@ -31,7 +31,7 @@ Run these in the folder that holds `compose.yml`.
 
 | Purpose | Command |
 | --- | --- |
-| Start, or apply a changed `.env` | `docker compose up -d --build` |
+| Start, or apply a changed `.env` | `docker compose up -d` |
 | Is it running? | `docker compose ps` |
 | Read the log | `docker compose logs --tail 50 dimbledime` |
 | Stop, keeping all data | `docker compose stop` |
@@ -74,8 +74,8 @@ Don't ask for the setup code, passwords, PINs, tunnel tokens, one-time codes, ba
 - Children can pay each other or a parent. Up to a daily limit, $10 unless changed, it needs no approval.
 - Requests: ask to spend, pay me back, and money I earned. A parent can approve all, approve part or decline, with a message.
 - Children can ask each other or a parent for money, and split a cost. Asking never moves money by itself.
-- **Settings > Import a file** reads CSV history from FamZoo or a spreadsheet. The parent matches each account to a child and jar, previews the result, then confirms. Repeats are skipped, and a whole import can be undone. Excel, HTML and PDF files must be saved as CSV first.
-- **Settings > Your records** has two downloads. **Spreadsheet** is a CSV of every entry (children get only their own). **Full backup** is for parents, asks for their password, and is the file to restore from.
+- **Settings > Import history** reads CSV history from FamZoo or a spreadsheet. The parent matches each account to a child and jar, previews the result, then confirms. Repeats are skipped, and a whole import can be undone. Excel, HTML and PDF files must be saved as CSV first.
+- **Settings > Downloads and backup** has two downloads. **Spreadsheet** is a CSV of every entry (children get only their own). **Full backup** is for parents, asks for their password, and is the file to restore from.
 - Parents see a warning on Home when the daily copy is more than a day overdue. A full disk is the usual cause. Check `docker compose logs dimbledime` for "Snapshot failed".
 - **Settings > AI assistants** connects assistants through MCP at `/mcp`, by signing in or with a key. Each is **Read only** or **Read and write** and sees only the children picked. Money it records waits for a parent, except within a daily limit that starts at $0. See `assistants.md`.
 - Chores can repeat every day, on certain days, weekly, monthly, whenever needed, or happen once. They can be limited to some months, and can rotate between children every week on a chosen day (Monday by default) or on the 1st for monthly chores. Weekly chores restart on that same day.

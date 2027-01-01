@@ -7,3 +7,5 @@ data/
 *.db
 *.db-*
 *.zip
+demo/site/
+demo/cache/

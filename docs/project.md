@@ -19,6 +19,8 @@ Families should be able to run an allowance app for free, without handing their 
 | `src/reset-password.js` | Command-line password reset |
 | `public/` | What the browser shows. `import.js` reads history files. |
 | `test/bank.test.js` | Automated tests |
+| `demo/` | The public demo: the app's own files and rules, with a made-up family |
+| `.github/workflows/` | Tests, the ready-made image for each release, and the demo |
 | `compose.yml`, `Dockerfile` | How it runs in Docker |
 | `compose.cloudflare.yml` | Optional tunnel for use away from home |
 
@@ -26,7 +28,7 @@ Families should be able to run an allowance app for free, without handing their 
 
 | Decision | Reason |
 | --- | --- |
-| No outside code packages | Less to update, and less that can be tampered with. |
+| No outside code packages in the app | Less to update, and less that can be tampered with. The demo uses one, sql.js. |
 | One SQLite file | Easy to back up and move. |
 | Ledger entries can't be changed or deleted | Kids and parents can trust the history. **Undo** adds an opposite entry, and the database itself refuses edits. |
 | Amounts are whole cents | No rounding surprises. |
@@ -57,7 +59,7 @@ See the [revision history](../CHANGELOG.md). Before 0.3.0, Dimbledime was a prot
 
 **It hasn't had a professional security audit.** That's one reason the guides put a private network or a second sign-in in front of it.
 
-Not yet tested: connecting the real Claude, Grok, Gemini and ChatGPT apps (the official MCP software was tested), Cloudflare's path settings for them, Tailscale Serve, Docker Desktop on Windows and Mac, installing on an iPhone, children's devices with parental controls such as Google Family Link, and a Raspberry Pi. Reports are welcome.
+Not yet tested: connecting the real Claude, Gemini and ChatGPT apps (Grok Bot, Grok Build, Antigravity and the official MCP software have connected), Tailscale Serve, Docker Desktop on Windows and Mac, installing on an iPhone, children's devices with parental controls such as Google Family Link, and a Raspberry Pi. Reports are welcome.
 
 ## Ideas for later
 
@@ -67,7 +69,6 @@ Nothing here is promised:
 - Allowances every two weeks or by age
 - Loans, shared bills, first-come chores, and a shared family tablet
 - Notifications
-- A ready-made image, so nobody has to build it
 - An Android app file that works with any family's server
 
 ## Change it

@@ -72,7 +72,7 @@ nav button{position:relative;display:flex;flex-direction:column;align-items:cent
 .jars.mini{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 6px}.kid .jars.mini svg{max-width:58px}.jars.mini .big{font-size:17px}.jars.mini .nm{font-size:14px}
 .kid>.top .amt{font:600 22px/1.1 Fredoka,system-ui,sans-serif}.kid h3{font-size:22px}
 .tiles{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;margin-top:20px}.tiles button{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 4px 12px;border-radius:18px;font-size:14px;line-height:1.2}
-.tiles+.top{align-items:center;margin-top:26px}.tiles+.top h2{margin:0}.met{color:var(--green)}
+.tiles+.top{align-items:center;margin-top:26px}.tiles+.top h2{margin:0}.met{color:light-dark(#1d7a42,#7fe0a4)}
 .ln{display:flex;flex:1;gap:10px;align-items:center;text-align:left;background:none;padding:0;border-radius:8px;font-weight:500}.ln .grow{flex:1;overflow-wrap:anywhere}.ln small{display:block}.ln b{font-weight:700}
 .amt.in{color:light-dark(#1d7a42,#7fe0a4)}
 .chips{display:flex;gap:8px;overflow-x:auto;margin:16px -16px 0;padding:3px 16px;scrollbar-width:none}.chips button{flex:none}.chips button[aria-pressed=true]{background:var(--act);color:var(--onact)}

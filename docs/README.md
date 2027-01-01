@@ -2,9 +2,11 @@
 
 Dimbledime is a free allowance app you run on your own computer. Your kids see their money in Spend, Save and Give jars. You hold the real money; the app keeps count.
 
+**[Try the demo first](https://jaggster74.github.io/dimbledime/).** It has a made-up family and runs in your browser.
+
 You don't need to know how to code. If you can install a program and copy and paste, you can do this. Set aside an hour, and let an AI assistant help if you get stuck.
 
-![A parent's home screen, with two things to approve and a child's jars](images/parent-home.png)
+<img src="images/parent-home.png" alt="A parent's page, with each child's jars and total" width="320">
 
 ## Start here
 
@@ -26,7 +28,7 @@ For the curious, and for people who want to change the code:
 
 - **[How Dimbledime works and how it was made](project.md)**
 - **[Revision history](../CHANGELOG.md)**
-- **[Technical README](../README.md)**
+- **[Run it on your own server](server.md)**, for people who already know Docker
 
 ## Is this right for my family?
 
