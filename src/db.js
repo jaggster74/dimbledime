@@ -306,6 +306,13 @@ const MIGRATIONS = [
   ALTER TABLE chores ADD COLUMN author INTEGER REFERENCES assistants(id);
   ALTER TABLE goals ADD COLUMN assistant INTEGER REFERENCES assistants(id);
   `,
+
+  // Interest for each jar, instead of one rate for all of a child's savings jars. Every jar keeps earning what it did.
+  `
+  ALTER TABLE jars ADD COLUMN rate REAL NOT NULL DEFAULT 0 CHECK (rate BETWEEN 0 AND 100);
+  UPDATE jars SET rate = COALESCE((SELECT p.rate FROM plans p WHERE p.child = jars.child), 0) WHERE kind = 'save';
+  ALTER TABLE plans DROP COLUMN rate;
+  `,
 ];
 
 // Writes a complete, checked copy that can be restored. It leaves out who is signed in where, and every assistant's

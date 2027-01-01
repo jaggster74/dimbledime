@@ -28,13 +28,14 @@ async function boot(dir = mkdtempSync(join(tmpdir(), 'jar-')), at = '2026-12-22T
     const act = async (action, args) => {
       const list = { finishChore: 'chores', approveChore: 'chores', redoChore: 'chores', missChore: 'chores', removeChore: 'plans', editChild: 'kids' }[action];
       if (list && !('seen' in args)) args = { ...args, seen: (await state())[list]?.find((x) => x.id === (args.id ?? args.child))?.seen };
+      if (['editJar', 'closeJar'].includes(action) && !('seen' in args)) { const j = (await state()).kids.find((x) => x.id === args.child)?.jars.find((x) => x.key === args.jar); args = { ...args, seen: j && { name: j.name, color: j.color, rate: j.rate } }; }
       return call('/api/act', { action, args });
     };
     return { call, act, state };
   };
   return { dir, c, app, base, person };
 }
-const kid = (o = {}) => ({ name: 'Maya', username: 'maya', password: '482913', allowance: 1200, weekday: 6, split: { spend: 50, save: 40, give: 10 }, rate: 2, ...o });
+const kid = (o = {}) => ({ name: 'Maya', username: 'maya', password: '482913', allowance: 1200, weekday: 6, split: { spend: 50, save: 40, give: 10 }, rates: { save: 2 }, ...o });
 async function family() {
   const t = await boot(), mom = t.person();
   assert.equal((await mom.call('/api/setup', { code: t.app.setupCode, name: 'Pat', username: 'pat', password: 'long enough pw' })).status, 200);
@@ -280,7 +281,7 @@ test('older databases upgrade, keep every entry, and leave a copy from before', 
     assert.throws(() => db.exec("INSERT INTO ledger (grp, child, jar, amount, note, day, kind, schedule_key) VALUES ('z',2,'spend',1,'x','2026-12-19','allowance','allowance:2:2026-12-19')"), /UNIQUE/);
     assert.throws(() => db.exec("INSERT INTO ledger (grp, child, jar, amount, note, day, kind) VALUES ('z',2,'nope',1,'x','2026-12-19','add')"), /FOREIGN KEY/);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []); assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
-    const copy = openDb(join(dir, 'snapshots', `before-upgrade-${from}-to-7.db`), from);
+    const copy = openDb(join(dir, 'snapshots', `before-upgrade-${from}-to-8.db`), from);
     assert.deepEqual(copy.prepare(rows).all(), before); assert.equal(copy.prepare('PRAGMA user_version').get().user_version, from);
     copy.close(); await g.app.close();
   }
@@ -345,7 +346,7 @@ test('a busy server does not count as a wrong password', async () => {
 test('a password change that finds the server busy does not use up a try', async () => {
   const f = await family(), change = (current) => f.mom.call('/api/password', { current, password: 'a different one' });
   // Fill the line that signed-in people wait in: two hashing and twenty waiting.
-  const flood = Array.from({ length: 22 }, () => f.mom.act('editChild', { child: f.m, name: 'Maya', allowance: 0, weekday: 6, monthly: false, rate: 0, split: { spend: 100, save: 0, give: 0 }, password: '771940' }));
+  const flood = Array.from({ length: 22 }, () => f.mom.act('editChild', { child: f.m, name: 'Maya', allowance: 0, weekday: 6, monthly: false, rates: { save: 0 }, split: { spend: 100, save: 0, give: 0 }, password: '771940' }));
   await new Promise((r) => setTimeout(r, 60));
   const during = (await Promise.all(Array.from({ length: 4 }, () => change('wrong one')))).map((r) => r.status); await Promise.all(flood);
   assert.ok(during.includes(503) && during.every((s) => [403, 503].includes(s)), during.join());
@@ -680,7 +681,7 @@ test("FamZoo's own layout: signs, declined lines, cards, points and moves", asyn
 });
 
 test('monthly allowance: paid on the 1st once, through a restart, and when switching', async () => {
-  const f = await family(), { password, username, ...plan } = kid({ rate: 0 }), edit = (o) => f.mom.act('editChild', { ...plan, child: f.m, ...o });
+  const f = await family(), { password, username, ...plan } = kid({ rates: { save: 0 } }), edit = (o) => f.mom.act('editChild', { ...plan, child: f.m, ...o });
   assert.equal((await edit({ allowance: 2000, monthly: true })).status, 200);
   assert.equal((await f.mom.state()).kids[0].next, '2027-01-01');
   assert.equal((await edit({ allowance: 2000, monthly: true, weekday: 2 })).status, 200); // the weekday doesn't matter now
@@ -1324,7 +1325,7 @@ test('archived, restored and sent back never leaves two children with an as-need
 });
 
 test('Spend can go below zero up to the limit a parent sets, and nothing else can', async () => {
-  const f = await family(), S = () => f.mom.state(), set = async (o) => { const k = (await S()).kids[0]; return (await f.mom.act('editChild', { child: f.m, seen: k.seen, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: k.rate, split: k.split, debt: k.debt, debtRate: k.debtRate, ...o })).status; };
+  const f = await family(), S = () => f.mom.state(), set = async (o) => { const k = (await S()).kids[0]; return (await f.mom.act('editChild', { child: f.m, seen: k.seen, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, split: k.split, debt: k.debt, debtRate: k.debtRate, ...o })).status; };
   await f.mom.act('add', { child: f.m, amount: 500, jar: 'spend' }); await f.mom.act('setFreeSend', { amount: 100000 });
   const pay = async (amount, jar = 'spend') => (await f.maya.act('send', { amount, to: f.l, jar, note: 'x' })).status, bal = async () => (await f.bal(0)).spend;
   assert.equal(await pay(501), 409, 'off until a parent turns it on');
@@ -1348,7 +1349,7 @@ test('Spend can go below zero up to the limit a parent sets, and nothing else ca
 });
 
 test('interest on money owed: right amounts, on the 1st, once, and only below zero', async () => {
-  const f = await family(), b = f.app.bank, p = { id: 1, role: 'parent' }, edit = (child, o) => { const k = b.state(p).kids.find((x) => x.id === child); b.act(p, 'editChild', { child, seen: k.seen, name: k.name, allowance: 0, weekday: 6, monthly: false, rate: 10, split: k.split, debt: 100000, debtRate: 5, ...o }); };
+  const f = await family(), b = f.app.bank, p = { id: 1, role: 'parent' }, edit = (child, o) => { const k = b.state(p).kids.find((x) => x.id === child); b.act(p, 'editChild', { child, seen: k.seen, name: k.name, allowance: 0, weekday: 6, monthly: false, rates: { save: 10 }, split: k.split, debt: 100000, debtRate: 5, ...o }); };
   edit(f.m, {}); edit(f.l, { monthly: true, allowance: 2000, split: { spend: 100, save: 0, give: 0 } });
   for (const child of [f.m, f.l]) b.act(p, 'spend', { child, amount: 1000, jar: 'spend', note: 'Bike' }); b.act(p, 'add', { child: f.m, amount: 1000, jar: 'save' });
   const spend = () => b.state(p).kids.map((k) => k.bal.spend), owed = () => b.all("SELECT child, amount, day, note FROM ledger WHERE kind = 'debt' ORDER BY id").map((x) => ({ ...x }));
@@ -1384,9 +1385,9 @@ test("a jar's own history: every entry, running balance, filters, and who may lo
 });
 
 test('two parents editing the same child: the second is told, and nothing is undone', async () => {
-  const f = await family(), k = (await f.mom.state()).kids[0], form = { child: f.m, seen: k.seen, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: k.rate, split: k.split };
-  assert.equal((await f.mom.act('editChild', { ...form, allowance: 3000 })).status, 200); assert.equal((await f.mom.act('editChild', { ...form, rate: 9 })).status, 409); assert.equal((await f.mom.act('editChild', { ...form, seen: null })).status, 409);
-  const now = (await f.mom.state()).kids[0]; assert.deepEqual([now.allowance, now.rate], [3000, 2]); assert.equal((await f.maya.state()).kids[0].seen, undefined);
+  const f = await family(), k = (await f.mom.state()).kids[0], form = { child: f.m, seen: k.seen, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, split: k.split };
+  assert.equal((await f.mom.act('editChild', { ...form, allowance: 3000 })).status, 200); assert.equal((await f.mom.act('editChild', { ...form, rates: { save: 9 } })).status, 409); assert.equal((await f.mom.act('editChild', { ...form, seen: null })).status, 409);
+  const now = (await f.mom.state()).kids[0]; assert.deepEqual([now.allowance, now.jars.find((j) => j.key === 'save').rate], [3000, 2]); assert.equal((await f.maya.state()).kids[0].seen, undefined);
   await f.app.close();
 });
 
@@ -1425,7 +1426,7 @@ test('the deadline shown on reassigned work is the real one, and only one of two
 // Found in review before release.
 test('undoing a move never puts borrowed money into savings', async () => {
   const f = await family(), undo = (note) => f.mom.state().then((s) => f.mom.act('undo', { grp: s.log.find((g) => g.note === note).grp })), k = (await f.mom.state()).kids[0];
-  await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: k.rate, split: k.split, debt: 5000, debtRate: 5 });
+  await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, split: k.split, debt: 5000, debtRate: 5 });
   await f.mom.act('add', { child: f.m, amount: 1000, jar: 'save', note: 'Gift' }); await f.mom.act('move', { child: f.m, amount: 1000, from: 'save', to: 'spend' }); await f.mom.act('spend', { child: f.m, amount: 1000, jar: 'spend', note: 'Game' });
   assert.equal((await undo('Moved from Save to Spend')).status, 409); assert.deepEqual(await f.bal(0), { spend: 0, save: 0, give: 0 });
   assert.equal((await undo('Game')).status, 200); assert.equal((await undo('Moved from Save to Spend')).status, 200); assert.deepEqual(await f.bal(0), { spend: 0, save: 1000, give: 0 });
@@ -1434,7 +1435,7 @@ test('undoing a move never puts borrowed money into savings', async () => {
 
 test('an import keeps to the same limits as everything else', async () => {
   const f = await family(), k = (await f.mom.state()).kids[0], S = () => f.mom.state(), imp = (jar, rows, dry, end = null) => f.mom.call('/api/import', { file: 'x.csv', accounts: [{ child: f.m, jar, label: jar, from: '2026-01-01', end }], rows: rows.map(([d, c, n]) => [0, d, c, n]), dry });
-  const set = async (debt) => assert.equal((await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: 0, split: k.split, debt, debtRate: 5 })).status, 200);
+  const set = async (debt) => assert.equal((await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rates: { save: 0 }, split: k.split, debt, debtRate: 5 })).status, 200);
   const save = [['2026-01-01', 1000, 'Start']], more = [...save, ['2026-02-01', -500, 'Shoes']];
   assert.equal((await imp('save', save, false)).status, 200); await f.mom.act('spend', { child: f.m, amount: 700, jar: 'save', note: 'Game' });
   let v = await imp('save', more, true); assert.deepEqual([v.status, v.jars[0].after, v.jars[0].low], [200, -200, true]);
@@ -1450,7 +1451,7 @@ test('an import keeps to the same limits as everything else', async () => {
 test('interest is right to the cent for fractional rates, for savings and for debt', async () => {
   const f = await family(), b = f.app.bank, p = { id: 1, role: 'parent' }; let day = 0;
   for (const [c, rate, want] of [[1500, 2.3, 35], [1000, 1.15, 12], [100, 1.5, 2], [3333, 0.27, 9], [50, 1, 1], [49, 1, 0], [12345, 1.2, 148], [100000, 0.105, 105]]) {
-    const k = b.state(p).kids[0]; b.act(p, 'editChild', { child: f.m, seen: k.seen, name: k.name, allowance: 0, weekday: 6, monthly: false, rate, split: k.split, debt: 1e6, debtRate: rate });
+    const k = b.state(p).kids[0]; b.act(p, 'editChild', { child: f.m, seen: k.seen, name: k.name, allowance: 0, weekday: 6, monthly: false, rates: { save: rate }, split: k.split, debt: 1e6, debtRate: rate });
     for (const jar of ['spend', 'save']) { const now = b.balance(f.m, jar), to = jar === 'spend' ? -c : c; if (to !== now) b.post(f.m, { [jar]: to - now }, 'x', 'add'); }
     at(f, new Date(2027, day++, 1, 0, 1)); assert.deepEqual([b.balance(f.m, 'spend'), b.balance(f.m, 'save')], [-c - want, c + want], c + ' at ' + rate);
   }
@@ -1458,7 +1459,7 @@ test('interest is right to the cent for fractional rates, for savings and for de
 });
 
 test('a mistake can be undone even when the child owes money', async () => {
-  const f = await family(), S = () => f.mom.state(), b = f.app.bank, k = (await S()).kids, set = async (i, debt) => assert.equal((await f.mom.act('editChild', { child: k[i].id, name: k[i].name, allowance: 0, weekday: 6, monthly: false, rate: 0, split: { spend: 100, save: 0, give: 0 }, debt, debtRate: 5 })).status, 200);
+  const f = await family(), S = () => f.mom.state(), b = f.app.bank, k = (await S()).kids, set = async (i, debt) => assert.equal((await f.mom.act('editChild', { child: k[i].id, name: k[i].name, allowance: 0, weekday: 6, monthly: false, rates: { save: 0 }, split: { spend: 100, save: 0, give: 0 }, debt, debtRate: 5 })).status, 200);
   await set(0, 2000); await set(1, 2000); await f.mom.act('add', { child: f.l, amount: 5000, jar: 'spend' }); await f.mom.act('add', { child: f.m, amount: 3000, jar: 'save' }); await f.mom.act('spend', { child: f.m, amount: 1500, jar: 'spend', note: 'Bike' });
   const last = async () => (await S()).log.find((g) => !g.reverses && !g.undone).grp, undo = async (grp) => (await f.mom.act('undo', { grp })).status, spend = () => b.balance(f.m, 'spend');
   const mistakes = [['add', { child: f.m, amount: 1000, jar: 'spend' }], ['add', { child: f.m, amount: 10000, jar: 'spend' }], ['transfer', { child: f.l, to: f.m, amount: 1000, jar: 'spend' }], ['move', { child: f.m, amount: 700, from: 'save', to: 'spend' }]];
@@ -1475,7 +1476,7 @@ test('a mistake can be undone even when the child owes money', async () => {
 
 test('imported moves between jars never borrow, and are never half undone', async () => {
   const f = await family(), S = () => f.mom.state(), k = (await S()).kids[0], total = async () => Object.values(await f.bal(0)).reduce((x, y) => x + y, 0), go = (rows, dry = false) => f.mom.call('/api/import', { file: 'x.csv', accounts: ['spend', 'save'].map((jar) => ({ child: f.m, jar, label: jar })), rows, dry });
-  await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: k.rate, split: k.split, debt: 1000, debtRate: 5 });
+  await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, split: k.split, debt: 1000, debtRate: 5 });
   const gift = [0, '2026-01-01', 1000, 'Gift', false], move = [[0, '2026-02-01', -1000, 'Transfer to Save', true], [1, '2026-02-01', 1000, 'Transfer from Spend', true]];
   assert.equal((await go([gift])).status, 200); await f.mom.act('spend', { child: f.m, amount: 700, jar: 'spend', note: 'Game' });
   const v = await go([gift, ...move], true); assert.deepEqual(v.jars.map((j) => [j.key, j.after, j.floor, j.low]), [['spend', -700, 0, true], ['save', 1000, 0, false]]); assert.equal((await go([gift, ...move])).status, 409); assert.deepEqual(await f.bal(0), { spend: 300, save: 0, give: 0 });
@@ -1489,14 +1490,14 @@ test('imported moves between jars never borrow, and are never half undone', asyn
 test('undoing imported entries: the order of the file makes no difference, and the whole import always goes back', async () => {
   const rows = [['2026-12-19', 1000, 'Gift'], ['2026-12-20', -700, 'Shoes']];
   for (const jar of ['spend', 'save']) for (const list of [rows, [...rows].reverse()]) for (const debt of [0, 600, 700]) {
-    const f = await family(), S = () => f.mom.state(), k = (await S()).kids[0]; await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: 0, split: k.split, debt, debtRate: 0 });
+    const f = await family(), S = () => f.mom.state(), k = (await S()).kids[0]; await f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rates: { save: 0 }, split: k.split, debt, debtRate: 0 });
     assert.equal((await f.mom.call('/api/import', { file: 'x', accounts: [{ child: f.m, jar, label: 'a' }], rows: list.map(([d, c, n]) => [0, d, c, n]), dry: false })).status, 200);
     const ok = jar === 'spend' && debt === 700; assert.equal((await f.mom.act('undo', { grp: (await S()).log.find((g) => g.note === 'Gift').grp })).status, ok ? 200 : 409, [jar, debt].join()); assert.equal((await f.bal(0))[jar], ok ? -700 : 300);
     await f.app.close();
   }
   // For a child who already owes money: a move, a gift, and with the limit lowered or off since.
   for (const debt of [1000, 100, 0]) for (const what of [[[0, '2026-12-19', -500, 'To Spend', true], [1, '2026-12-19', 500, 'From Save', true]], [[1, '2026-12-19', 300, 'Gift', false]]]) {
-    const f = await family(), S = () => f.mom.state(), k = (await S()).kids[0], set = (d) => f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rate: 0, split: k.split, debt: d, debtRate: 0 });
+    const f = await family(), S = () => f.mom.state(), k = (await S()).kids[0], set = (d) => f.mom.act('editChild', { child: f.m, name: k.name, allowance: k.allowance, weekday: k.weekday, monthly: false, rates: { save: 0 }, split: k.split, debt: d, debtRate: 0 });
     await set(1000); await f.mom.act('add', { child: f.m, amount: 500, jar: 'save' }); await f.mom.act('spend', { child: f.m, amount: 800, jar: 'spend', note: 'Bike' }); await set(debt); const was = await f.bal(0);
     assert.equal((await f.mom.call('/api/import', { file: 'x', accounts: [{ child: f.m, jar: 'save', label: 'a' }, { child: f.m, jar: 'spend', label: 'b' }], rows: what, dry: false })).status, 200); assert.notDeepEqual(await f.bal(0), was);
     assert.equal((await f.mom.act('undoImport', { id: (await S()).imports[0].id })).status, 200, String(debt)); assert.deepEqual(await f.bal(0), was); await f.app.close();
@@ -1684,9 +1685,9 @@ test('an assistant signs in the way the standard says, once per code, and only w
 test('Grok Bot and Cursor can sign in with each address they list', async () => {
   const f = await family(), all = ['cursor://anysphere.cursor-mcp/oauth/callback', 'https://www.cursor.com/agents/mcp/oauth/callback', 'http://localhost:8787/callback']; await f.mom.call('/api/assistants/open', {});
   const r = await register(f, { redirect_uris: all, client_name: 'Cursor' }); assert.equal(r.status, 201, r.error); assert.deepEqual(r.redirect_uris, all);
-  for (const [uri, known, site] of [[all[0], 'Grok Bot or Cursor', 'the Cursor app'], [all[1], 'Grok Bot or Cursor', 'www.cursor.com'], [all[2], null, 'this computer']]) {
+  for (const [uri, known, site] of [[all[0], null, 'the Cursor app'], [all[1], 'Grok Bot or Cursor', 'www.cursor.com'], [all[2], null, 'this computer']]) {
     const p = pkce(), asked = { client_id: r.client_id, redirect_uri: uri, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256', state: 'xyz', resource: f.base + '/mcp' };
-    const x = await f.mom.call('/api/assistants/ask?' + new URLSearchParams(asked)); assert.deepEqual([x.known, x.site], [known, site]);
+    const x = await f.mom.call('/api/assistants/ask?' + new URLSearchParams(asked)); assert.deepEqual([x.known, x.site, x.app], [known, site, uri === all[0]]);
     const y = await f.mom.call('/api/assistants/approve', { asked, name: 'Grok Bot', level: 'read', kids: [f.m], password: PW }); assert.ok(y.to.startsWith(uri + '?code='), y.to);
     const t = await tokens(f, { grant_type: 'authorization_code', code: new URL(y.to).searchParams.get('code'), code_verifier: p.v, client_id: r.client_id, redirect_uri: uri }); assert.equal((await tool(f, t.access_token, 'family_overview')).error, null);
   }
@@ -1977,4 +1978,78 @@ test('checking for new chores uses no numbers and writes nothing when there are 
   const now = () => [db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'turns'").get().seq, db.prepare('SELECT total_changes() AS n').get().n].join(), was = now(); for (let i = 0; i < 50; i++) assert.equal(f.app.bank.catchUp(), false || 0); assert.equal(now(), was);
   const top = db.prepare('SELECT MAX(id) n FROM turns').get().n; await f.mom.act('addChore', { title: 'next', every: 'once', pay: 100, kids: [f.m] }); assert.equal(db.prepare('SELECT MAX(id) n FROM turns').get().n, top + 1);
   await f.app.close();
+});
+
+test('each jar has its own interest, and only a parent sets it', async () => {
+  const f = await family(), S = async (who = f.mom) => (await who.state()).kids[0], rates = async (who) => Object.fromEntries((await S(who)).jars.map((j) => [j.name, j.rate]));
+  const edit = async (o) => { const k = await S(); return (await f.mom.act('editChild', { child: f.m, seen: k.seen, name: k.name, allowance: 0, weekday: 6, monthly: false, split: k.split, ...o })).status; };
+  // A new savings jar starts with what Save earns. The rest start with none.
+  for (const [who, name, kind] of [[f.maya, 'Camp', 'save'], [f.mom, 'Clothes', 'spend'], [f.maya, 'Mowing', 'hustle']]) assert.equal((await who.act('addJar', { child: f.m, name, kind, color: 'green' })).status, 200);
+  assert.deepEqual(await rates(f.maya), { Spend: 0, Save: 2, Give: 0, Camp: 2, Clothes: 0, Mowing: 0 });
+  const key = Object.fromEntries((await S()).jars.map((j) => [j.name, j.key])), jar = async (who, name, rate) => who.act('editJar', { child: f.m, jar: key[name], name, color: 'green', rate, seen: { name, color: (await S()).jars.find((j) => j.name === name).color, rate: (await rates())[name] } });
+  // Children can't set it, whatever they send, and nothing else about the jar changes when they try.
+  assert.equal((await jar(f.maya, 'Camp', 50)).status, 403); assert.equal((await f.maya.act('addJar', { child: f.m, name: 'Rich', kind: 'save', color: 'green', rate: 100 })).status, 403); assert.equal((await f.maya.act('editChild', { child: f.m, rates: { save: 100 } })).status, 403);
+  assert.equal((await f.maya.act('editJar', { child: f.m, jar: key.Camp, name: 'Camp', color: 'blue' })).status, 200); assert.equal((await rates()).Camp, 2);
+  for (const bad of [-1, 101, '5', null]) { assert.equal((await jar(f.mom, 'Camp', bad)).status, 400, String(bad)); assert.equal(await edit({ rates: { save: 9, [key.Camp]: bad } }), 400, String(bad)); }
+  assert.equal(await edit({ rates: { nope: 1 } }), 400); assert.equal(await edit({ rates: 5 }), 400); assert.equal((await rates()).Save, 2); // all or nothing
+  // Jars that aren't mentioned keep theirs.
+  assert.equal(await edit({}), 200); assert.equal(await edit({ rates: { save: 5, spend: 0.5 } }), 200); assert.equal((await jar(f.mom, 'Camp', 1)).status, 200); assert.equal((await jar(f.mom, 'Mowing', 10)).status, 200);
+  assert.deepEqual(await rates(), { Spend: 0.5, Save: 5, Give: 0, Camp: 1, Clothes: 0, Mowing: 10 });
+  const old = await S(); await jar(f.mom, 'Camp', 1.5); assert.equal((await f.mom.act('editChild', { child: f.m, seen: old.seen, name: 'Maya', allowance: 0, weekday: 6, monthly: false, split: old.split, rates: { [key.Camp]: 1 } })).status, 409); // another parent changed it
+  // The jar's own form can't undo another parent's change either, or leave out what it started from.
+  const form = { child: f.m, jar: key.Camp, name: 'Camp', color: 'green' }, seen = { name: 'Camp', color: 'green', rate: 1.5 };
+  assert.equal((await f.mom.act('editJar', { ...form, rate: 5, seen })).status, 200); assert.equal((await f.mom.act('editJar', { ...form, rate: 3, seen })).status, 409); assert.equal((await f.mom.act('editJar', { ...form, name: 'Trip', seen })).status, 409); for (const o of [{ rate: 3 }, { name: 'Trip' }, {}]) assert.equal((await f.mom.act('editJar', { ...form, ...o, seen: undefined })).status, 409);
+  for (const s of [undefined, seen]) assert.equal((await f.mom.act('closeJar', { child: f.m, jar: key.Camp, seen: s })).status, 409);
+  assert.ok(key.Camp in (await S()).bal); assert.equal((await S()).jars.find((j) => j.key === key.Camp).name, 'Camp');
+  assert.equal((await rates()).Camp, 5); assert.equal((await jar(f.mom, 'Camp', 1.5)).status, 200);
+  // Forms left open from before the update are refused, not saved without their interest.
+  const { rates: gone, ...before } = kid({ name: 'Ben', username: 'ben', rate: 3 }); assert.equal((await f.mom.act('addChild', before)).status, 409); assert.equal(await edit({ rate: 3 }), 409);
+  for (const j of ['spend', 'save', 'give', key.Camp, key.Clothes, key.Mowing]) await f.mom.act('add', { child: f.m, amount: 10000, jar: j });
+  const was = (await S()).bal; at(f, '2027-01-01T00:01:00'); f.app.tick(); f.app.tick(); const now = (await S()).bal;
+  assert.deepEqual(Object.fromEntries(Object.entries(key).map(([n, k]) => [n, now[k] - was[k]])), { Spend: 50, Save: was.save * 0.05, Give: 0, Camp: 150, Clothes: 0, Mowing: 1000 });
+  const h = (await S()).jars.find((j) => j.name === 'Mowing'); assert.deepEqual([h.came, h.went], [10000, 0]); // interest isn't what the side hustle made
+  await f.app.close();
+});
+
+test('upgrading keeps what every jar earned', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bank-')), file = join(dir, 'bank.db'), old = openDb(file, 7);
+  old.exec(`INSERT INTO users (id, name, username, role, pass) VALUES (1,'Pat','pat','parent','x'),(2,'Maya','maya','child','x'),(3,'Leo','leo','child','x');
+    INSERT INTO plans (child, allowance, weekday, rate, next_allowance, next_interest) VALUES (2,500,6,1.25,'2027-01-02','2027-01-01'),(3,0,6,0,'2027-01-02','2027-01-01');
+    INSERT INTO jars (child, key, name, color, kind, pct) VALUES (2,'spend','Spend','orange','spend',50),(2,'save','Save','blue','save',50),(2,'give','Give','pink','give',0),(2,'jar4','Camp','green','save',0),(2,'jar5','Clothes','green','spend',0),(3,'save','Save','blue','save',100)`);
+  old.close(); const db = openDb(file);
+  assert.deepEqual(db.prepare('SELECT child, key, rate FROM jars ORDER BY rowid').all().map((r) => [r.child, r.key, r.rate]), [[2, 'spend', 0], [2, 'save', 1.25], [2, 'give', 0], [2, 'jar4', 1.25], [2, 'jar5', 0], [3, 'save', 0]]);
+  assert.deepEqual({ ...db.prepare('SELECT allowance, weekday, next_allowance, next_interest FROM plans WHERE child = 2').get() }, { allowance: 500, weekday: 6, next_allowance: '2027-01-02', next_interest: '2027-01-01' });
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok'); db.close(); rmSync(dir, { recursive: true, force: true });
+});
+
+test('everything the app sends is marked as its own', async () => {
+  const f = await family(), cookie = await (async () => { const r = await fetch(f.base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'pat', password: PW }) }); assert.equal(r.headers.get('x-dimbledime'), '1'); return r.headers.get('set-cookie').split(';')[0]; })();
+  const post = (path, body) => fetch(f.base + path, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body });
+  for (const r of [await fetch(f.base + '/api/state'), await fetch(f.base + '/api/history', { headers: { cookie } }), await fetch(f.base + '/api/nope'), await post('/api/act', '{}'), await post('/api/act', 'not json'), await post('/api/backup', JSON.stringify({ password: PW })), await post('/api/backup', JSON.stringify({ password: 'wrong' })), await fetch(f.base + '/oauth/authorize')]) { assert.equal(r.headers.get('x-dimbledime'), '1', r.url + ' ' + r.status); await r.arrayBuffer(); }
+  await f.app.close();
+});
+
+test('a jar with a goal stays open, so a goal just added is never lost', async () => {
+  const f = await family(); await f.mom.act('addJar', { child: f.m, name: 'Camp', kind: 'save', color: 'green' }); const k = async () => (await f.mom.state()).kids[0], key = (await k()).jars.at(-1).key, goals = async () => (await f.mom.state()).goals.filter((g) => g.child === f.m);
+  const seen = { name: 'Camp', color: 'green', rate: 2 }; assert.equal((await f.maya.act('addGoal', { child: f.m, jar: key, name: 'Tent', target: 5000 })).status, 200);
+  assert.equal((await f.mom.act('closeJar', { child: f.m, jar: key, seen })).status, 409); assert.equal((await goals()).length, 1); assert.ok((await k()).jars.some((j) => j.key === key));
+  assert.equal((await f.maya.act('removeGoal', { id: (await goals())[0].id })).status, 200); assert.equal((await f.mom.act('closeJar', { child: f.m, jar: key, seen })).status, 200);
+  await f.app.close();
+});
+
+// Runs the page's own call() against made-up answers.
+test('the page accepts only real answers from the app', async () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), code = src.slice(src.indexOf('// Server\n'), src.indexOf('// At most one automatic reload')), els = {}, $ = (i) => (els[i] ??= {}); let answer, asked;
+  const call = new Function('$', 'S', 'fetch', 'load', 'typing', 'I', 'mayReload', 'location', code + '; return call;')($, {}, async (path, o) => { asked = o; return answer(path, o); }, () => {}, () => false, null, () => false, {});
+  const r = (status, body, h = {}) => () => new Response(body, { status, headers: h }), own = { 'x-dimbledime': '1', 'content-type': 'application/json' }, attached = { ...own, 'content-disposition': 'attachment; filename="a.db"' };
+  const save = (a) => { answer = a; return call('/api/act', { action: 'x' }); }, file = (a) => { answer = a; return call('/api/backup', {}, true); }, lost = /may not have been saved/;
+  // Real ones.
+  assert.deepEqual(await save(r(200, '{"ok":true}', own)), { ok: true }); assert.equal($('off').hidden, true); assert.equal(asked.redirect, 'error'); assert.equal(asked.method, 'POST');
+  assert.equal((await file(r(200, 'data', attached))).name, 'a.db'); await assert.rejects(save(r(409, '{"error":"Changed"}', own)), /Changed/); await assert.rejects(file(r(403, '{"error":"Wrong password"}', own)), /Wrong password/); await assert.rejects(save(r(503, '{"error":"Busy"}', own)), /Busy/);
+  // From something in front of the app, or the wrong kind of answer.
+  for (const [s, b, h] of [[200, '{}'], [200, '{"ok":true}', { 'content-type': 'application/json' }], [200, '<h1>Maintenance</h1>', { 'content-type': 'text/html' }], [502, '{"error":"x"}'], [503, 'x'], [200, 'data', { 'content-disposition': attached['content-disposition'] }]]) for (const go of [save, file]) { await assert.rejects(go(r(s, b, h)), lost, `${s} ${b}`); assert.equal($('off').hidden, false); assert.match($('off').textContent, s > 500 ? /being updated or is off/ : /Can't reach/); }
+  await assert.rejects(save(r(200, '{"ok":tr', own)), lost); await assert.rejects(save(r(200, 'data', attached)), lost); await assert.rejects(file(r(200, '{"ok":true}', own)), lost);
+  for (const go of [save, file]) { await assert.rejects(go(r(503, 'data', attached))); await assert.rejects(go(r(503, '{"error":"Busy"}', attached)), /Busy/); await assert.rejects(go(() => { throw new TypeError('redirect'); }), lost); }
+  // Cloudflare Access wants a new sign-in.
+  await assert.rejects(save((path) => { if (path === '/health') return { type: 'opaqueredirect' }; throw new TypeError('redirect'); }), /sign-in expired/);
 });

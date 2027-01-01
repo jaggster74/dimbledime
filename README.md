@@ -1,6 +1,6 @@
 # Dimbledime
 
-A self-hosted allowance tracker for families. Each child has Spend, Save and Give jars, and can add more for savings or a side hustle. Parents set a weekly or monthly allowance, approve chores and requests, and can pay interest on savings. Children can pay and ask each other. History can be imported from FamZoo or a spreadsheet.
+A self-hosted allowance tracker for families. Each child has Spend, Save and Give jars, and can add more for savings or a side hustle. Parents set a weekly or monthly allowance, approve chores and requests, and can pay interest, with a rate for each jar. Children can pay and ask each other. History can be imported from FamZoo or a spreadsheet.
 
 It tracks money that parents hold. It never holds, moves or connects to real money.
 
@@ -90,7 +90,7 @@ This also clears a sign-in lock. A parent can do the same for a child by setting
 
 - Amounts are whole cents. A balance is always the sum of the child's ledger entries.
 - Ledger entries can't be edited or deleted. Undo adds an opposite entry.
-- Allowances arrive at the start of the chosen day. Interest is paid on the 1st, on the Save balance at that moment.
+- Allowances arrive at the start of the chosen day. Interest is paid on the 1st, on each jar's balance at that moment. Each jar has its own rate.
 - If the server was off, missed payments are added once when it starts, dated on the day they were due.
 - No jar can go below zero, except Spend when a parent allows it, up to a limit for each child. Imports follow the same rule. Interest on money owed can take it a little past the limit.
 - Interest on money owed is charged on the 1st, before a monthly allowance.

@@ -20,8 +20,8 @@ When your child spends $6 of their own money at a store, you pay, then take $6 o
 | PIN or password | At least 6 characters. Patterns such as 123456 or 121212 are refused. |
 | Allowance | Use 0 if you don't give one. |
 | Paid | The day it arrives, automatically: a day of the week, or the 1st of every month. |
-| Spend, Save and Give % | How each allowance is divided. The three must add up to 100. |
-| Monthly interest | A reward you pay on savings. Use 0 for none. |
+| Share of allowance | How each allowance is divided between the jars. It must add up to 100. |
+| Monthly interest | A reward you pay on what's in each jar. Use 0 for none. |
 
 Interest is your money, so start small. FamZoo can pay weekly and Dimbledime pays monthly, so use a bit over four times your weekly rate: 0.27% a week is about 1.2% a month. At 1% a month, $50 in savings earns 50 cents.
 
@@ -59,11 +59,20 @@ To tell everyone something, go to **Settings** and tap **Write one** under **Not
 
 Every child starts with Spend, Save and Give. You or your child can add more, up to 12 in all:
 
-- **Spending on something:** clothes or games, for example. It earns no interest, and can also take part of each allowance.
-- **Saving for something:** a camera, camp or a trip. It earns the same interest as Save, and can have its own goal. To send part of each allowance there, choose **Settings > Edit** beside the child.
+- **Spending on something:** clothes or games, for example. It can take part of each allowance, and starts with no interest.
+- **Saving for something:** a camera, camp or a trip. It starts with the same interest as Save, and can have its own goal. To send part of each allowance there, choose **Settings > Edit** beside the child.
 - **A side hustle:** money from mowing lawns or selling crafts, kept apart from everything else. It shows what came in, what went out and what was made. It stays out of the allowance split.
 
-To close a jar, empty it first, then tap it and choose **Close this jar**. Its history is kept.
+To close a jar, empty it and remove its goals first, then tap it and choose **Close this jar**. Its history is kept.
+
+### Interest for each jar
+
+Each jar has its own monthly interest. Savings can earn 2%, say, while a clothing budget earns none.
+
+- **One jar:** tap it, then **Rename or change**.
+- **All of a child's jars:** choose **Settings > Edit** beside the child.
+
+Interest is added on the 1st, on what's in the jar at that moment, so a change counts from the next 1st. Only parents can set it. Children can move money between their own jars, so they may keep more in the ones that pay best.
 
 ## Children paying each other
 

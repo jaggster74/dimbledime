@@ -21,7 +21,8 @@ function unreachable(banner, data) {
 }
 async function call(path, data, file) {
   let r;
-  try { r = await fetch(path, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}); }
+  // The app never redirects these. Following one could bring back a marked answer to a different question.
+  try { r = await fetch(path, { redirect: 'error', ...(data && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) }); }
   catch {
     if (await proxySignIn()) {
       // Only a page load can show the proxy's sign-in page. Wait if a form is open, so nothing typed is lost.
@@ -35,12 +36,10 @@ async function call(path, data, file) {
     }
     unreachable(LOST, data);
   }
-  // The app itself always answers in JSON, apart from downloads, which are never a web page. Anything else came from
-  // something in front of it, even with a status that says all is well.
-  const type = r.headers.get('content-type') ?? '';
-  if (isDown(r) && r.status !== 503) unreachable(DOWN, data); // never the app's own, even in JSON
-  if (!/json/.test(type) && !(file && r.ok && !/html/.test(type))) unreachable(isDown(r) ? DOWN : LOST, data);
-  if (file && r.ok) return $('off').hidden = true, { name: /filename="([^"]+)"/.exec(r.headers.get('content-disposition'))?.[1] ?? 'dimbledime', blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
+  // The app marks everything it sends. Anything else came from something in front of it, whatever it looks like.
+  const name = /^attachment; filename="([^"]+)"/.exec(r.headers.get('content-disposition') ?? '')?.[1]; // only on a download
+  if (!r.headers.has('x-dimbledime') || (r.ok && !!name !== !!file)) unreachable(isDown(r) ? DOWN : LOST, data);
+  if (r.ok && file && name) return $('off').hidden = true, { name, blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
   const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
   $('off').hidden = true;
   if (r.status === 401 && S?.me) { S = {}; $('dlg').close(); setTimeout(load); }
@@ -157,10 +156,14 @@ function jarPage(P) {
   }
   const id = `${k.id}:${J.key}`, tabs = [['all', 'All'], ['in', 'Money in'], ['out', 'Money out']].map(([i, n]) => `<button type="button" data-a="jarshow" data-id="${i}" aria-pressed="${i === J.show}">${n}</button>`).join('');
   return { title: esc(j.name), sub: `<p>${P ? esc(k.name) + "'s balance" : 'Your balance'}: <b>${usd(v.balance)}</b></p>`,
-    main: `<p style="margin-top:14px">${btn('jarback', '', '← Back')}</p><div class="one">${jar(k, j, false)}</div><p class="mid">This month: <b>${usd(v.month.came)}</b> in, <b>${usd(v.month.went)}</b> out</p>${J.key === 'spend' ? owes(k, P) : ''}`
+    main: `<p style="margin-top:14px">${btn('jarback', '', '← Back')}</p><div class="one">${jar(k, j, false)}</div><p class="mid">This month: <b>${usd(v.month.came)}</b> in, <b>${usd(v.month.went)}</b> out</p>${j.rate ? `<p class="mid soft">Earns ${j.rate}% interest on the 1st of each month.</p>` : ''}${J.key === 'spend' ? owes(k, P) : ''}`
       + `<div class="btns" style="margin-top:14px">${P ? btn('add', id, 'Add money', 1) + btn('spent', id, 'Record spending') : ''}${P || !FIRST.includes(J.key) ? btn('editjar', id, 'Rename or change') : ''}</div>`
       + `<div class="pick" role="group" aria-label="Show">${tabs}</div>${rows ? rows + '</div>' : `<p class="soft" style="margin-top:16px">${t || 'Nothing yet.'}</p>`}${v.more ? `<p style="margin-top:14px">${btn('jarmore', '', 'Show older')}</p>` : ''}` };
 }
+// What a jar's form started from, so it can't undo a change someone else made meanwhile.
+const seenJar = (j) => ({ name: j.name, color: j.color, rate: j.rate });
+// Which jars earn interest, such as "Save 2%, Camp 1%".
+const earning = (k) => k.jars.filter((j) => j.rate).map((j) => `${esc(j.name)} ${j.rate}%`).join(', ');
 // What going below zero means for this child right now.
 const owes = (k, P) => {
   const b = k.bal.spend, rate = k.debtRate ? ` ${k.debtRate}% is added to what ${P ? 'they' : 'you'} owe on the 1st of each month.` : '';
@@ -222,7 +225,7 @@ function draw() {
     if (S.requests.length) m += '<h2>Waiting for a parent</h2><div>' + S.requests.map((a) => `<div class="row"><div class="grow"><b>${esc(a.note)}</b><small>${wants(a)}</small></div>${a.assistant ? '' : btn('cancelreq', a.id, 'Cancel')}</div>`).join('') + '</div>';
     if (S.answers.length) m += '<h2>Answers</h2><div>' + S.answers.map((a) => `<div class="row"><div class="grow"><b>${esc(a.note)}</b><small>${a.status === 'declined' ? 'Declined' : a.paid < a.amount ? `Approved ${usd(a.paid)} of ${usd(a.amount)}` : 'Approved ' + usd(a.paid)}, ${nice(a.answered)}</small>${a.reply ? `<small>“${esc(a.reply)}”</small>` : ''}</div></div>`).join('') + '</div>';
     if (k.bal.spend < 0) m = owes(k) + m;
-    if (k.rate) m += `<p class="soft" style="margin-top:24px">Your savings jars earn ${k.rate}% on the 1st of each month.</p>`;
+    if (earning(k)) m += `<p class="soft" style="margin-top:24px">Interest you get on the 1st of each month: ${earning(k)}.</p>`;
   } else if (tab === 'chores') {
     sub = `<p>${P ? "Approved chores are paid using each child's jar split." : 'Tap Done. A parent approves it, then you get paid.'}</p>`;
     const late = S.chores.filter((c) => c.status === 'late'), now = S.chores.filter((c) => c.status !== 'late');
@@ -242,7 +245,7 @@ function draw() {
   } else {
     sub = `<p>Signed in as ${esc(S.me.name)}.</p>`;
     if (P) {
-      m = '<h2>Children</h2>' + list(S.kids.map((k) => `<div class="row"><div class="grow"><b>${esc(k.name)}</b><small>${usd(k.allowance)} ${k.monthly ? 'on the 1st of each month' : 'every ' + DAYS[k.weekday]}, ${k.rate}% monthly interest</small>${k.debt || k.debtRate ? `<small>Spend can go down to ${usd(-k.debt)}, ${k.debtRate}% monthly interest on what they owe</small>` : ''}<small>${k.jars.filter((j) => j.pct).map((j) => esc(j.name) + ' ' + j.pct + '%').join(', ')}</small><small>Username: ${esc(k.username)}</small></div><div class="btns">${btn('editkid', k.id, 'Edit')}${btn('archive', k.id, 'Archive')}</div></div>`), 'No children yet.') + `<p style="margin-top:14px">${btn('newkid', '', 'Add a child', 1)}</p>`;
+      m = '<h2>Children</h2>' + list(S.kids.map((k) => `<div class="row"><div class="grow"><b>${esc(k.name)}</b><small>${usd(k.allowance)} ${k.monthly ? 'on the 1st of each month' : 'every ' + DAYS[k.weekday]}</small><small>${earning(k) ? 'Monthly interest: ' + earning(k) : 'No interest'}</small>${k.debt || k.debtRate ? `<small>Spend can go down to ${usd(-k.debt)}, ${k.debtRate}% monthly interest on what they owe</small>` : ''}<small>Allowance split: ${k.jars.filter((j) => j.pct).map((j) => esc(j.name) + ' ' + j.pct + '%').join(', ')}</small><small>Username: ${esc(k.username)}</small></div><div class="btns">${btn('editkid', k.id, 'Edit')}${btn('archive', k.id, 'Archive')}</div></div>`), 'No children yet.') + `<p style="margin-top:14px">${btn('newkid', '', 'Add a child', 1)}</p>`;
       m += '<h2>Parents</h2><div>' + S.parents.map((p) => `<div class="row"><div class="grow"><b>${esc(p.name)}</b><small>Username: ${esc(p.username)}</small></div>${p.id === S.me.id ? '' : btn('archparent', p.id, 'Archive')}</div>`).join('') + `</div><p style="margin-top:14px">${btn('newparent', '', 'Add a parent')}</p>`;
       m += `<h2>Family rules</h2><div class="row"><div class="grow"><b>Children paying each other or you</b><small>${S.freeSend ? `Up to ${usd(S.freeSend)} a day each without asking. More needs your OK.` : 'Every payment needs your OK.'}</small></div>${btn('free', '', 'Change')}</div><div class="row"><div class="grow"><b>Chore turns</b><small>The next child takes over every ${DAYS[S.weekDay]}.</small></div>${btn('weekday', '', 'Change')}</div>`;
       m += `<h2>Note to the family</h2><div class="row"><div class="grow">${S.notice ? `<b>${esc(S.notice.text)}</b><small>From ${esc(S.notice.by)}. Goes away by itself after a day.</small>` : '<small>Shows at the top of everyone\'s app for a day, such as “Updating at 8 PM.”</small>'}</div>${S.notice ? btn('nonote', '', 'Remove') : btn('newnote', '', 'Write one')}</div>`;
@@ -282,6 +285,9 @@ const val = (i) => $('f-' + i).value.trim(), jopt = (k, bal) => k.jars.map((j) =
 const colors = (v) => `<label for="f-color">Color</label><select id="f-color">${COLORS.map((c) => `<option${c === v ? ' selected' : ''}>${c}</option>`).join('')}</select>`;
 const cents = (i) => { const n = Math.round(parseFloat(val(i)) * 100); return Number.isFinite(n) ? n : -1; };
 function open(title, fields, ok, fn) { $('dt').textContent = title; $('fields').innerHTML = fields; $('ok').textContent = ok; $('err').textContent = ''; $('fields').onchange = $('fields').oninput = null; submit = fn; $('dlg').showModal(); }
+// A percentage. Blank means none, and anything that isn't a number is refused rather than read as none.
+const pc = (i) => ($('f-' + i).validity.badInput ? -1 : Number(val(i)) || 0);
+const cell = (i, l, v, x) => `<input id="f-${esc(i)}" aria-label="${esc(l)}" value="${v}" type="number" step="0.01" min="0" max="100" ${x}>`;
 const secret = (i, l, auto) => inp(i, l, '', `type="password" autocomplete="${auto}"`);
 
 const A = {
@@ -321,7 +327,7 @@ const A = {
   newnote() { open('Note to the family', inp('note', 'Note', '', 'maxlength="140"'), 'Post', () => act('setNotice', { text: $('f-note').value }, 'Posted')); },
   nonote: () => act('clearNotice', {}, 'Removed'),
   free() { open('Paying without asking', '<p>How much can each child send in a day, to a brother, sister or parent, without your OK? Use 0 to approve every payment.</p>' + inp('amt', 'Amount a day', (S.freeSend / 100).toFixed(2), num), 'Save', () => act('setFreeSend', { amount: cents('amt') }, 'Saved')); },
-  newjar(i) { open('Add a jar', inp('name', 'Name', '', 'maxlength="24" autocomplete="off"') + sel('kind', 'What is it for?', [['save', 'Saving for something'], ['spend', 'Spending on something'], ['hustle', 'A side hustle']]) + colors(COLORS.find((c) => !kid(i).jars.some((j) => j.color === c)) ?? 'green') + '<p class="soft" style="margin-top:10px">Savings jars earn interest if you get any. Side-hustle jars show what came in, what went out and what was made.</p>', 'Add jar', () => act('addJar', { child: +i, name: val('name'), kind: val('kind'), color: val('color') }, 'Jar added')); },
+  newjar(i) { open('Add a jar', inp('name', 'Name', '', 'maxlength="24" autocomplete="off"') + sel('kind', 'What is it for?', [['save', 'Saving for something'], ['spend', 'Spending on something'], ['hustle', 'A side hustle']]) + colors(COLORS.find((c) => !kid(i).jars.some((j) => j.color === c)) ?? 'green') + `<p class="soft" style="margin-top:10px">${S.me.role === 'parent' ? `A savings jar starts with the same interest as ${jname(kid(i), 'save')}, and the others with none. To change it, open the jar and choose Rename or change.` : 'Savings jars earn interest if you get any.'} Side-hustle jars show what came in, what went out and what was made.</p>`, 'Add jar', () => act('addJar', { child: +i, name: val('name'), kind: val('kind'), color: val('color') }, 'Jar added')); },
   async jar(i) {
     const [c, key] = i.split(':'), v = J = { c: +c, key, show: 'all', limit: 60, y: scrollY };
     try { await fetchJar(); } catch (e) { J = null; throw e; }
@@ -334,9 +340,10 @@ const A = {
   async jarmore() { J.limit += 200; await fetchJar(); draw(); },
   editjar(i) {
     const [c, key] = i.split(':'), k = kid(c), j = k.jars.find((x) => x.key === key);
-    open(`Change ${j.name}`, inp('name', 'Name', j.name, 'maxlength="24" autocomplete="off"') + colors(j.color) + (FIRST.includes(key) ? '' : `<p style="margin-top:14px">${btn('closejar', i, 'Close this jar')}</p>`), 'Save', () => act('editJar', { child: +c, jar: key, name: val('name'), color: val('color') }, 'Saved'));
+    const P = S.me.role === 'parent';
+    open(`Change ${j.name}`, inp('name', 'Name', j.name, 'maxlength="24" autocomplete="off"') + colors(j.color) + (P ? inp('rate', 'Monthly interest, % (0 for none)', j.rate, num) : '') + (FIRST.includes(key) ? '' : `<p style="margin-top:14px">${btn('closejar', i, 'Close this jar')}</p>`), 'Save', () => act('editJar', { child: +c, jar: key, seen: seenJar(j), name: val('name'), color: val('color'), ...(P && pc('rate') !== j.rate && { rate: pc('rate') }) }, 'Saved'));
   },
-  closejar(i) { const [c, key] = i.split(':'), j = kid(c).jars.find((x) => x.key === key); $('dlg').close(); open(`Close ${j.name}?`, '<p>Its history is kept. The jar has to be empty first, so move any money out.</p>', 'Close jar', () => act('closeJar', { child: +c, jar: key }, 'Jar closed')); },
+  closejar(i) { const [c, key] = i.split(':'), j = kid(c).jars.find((x) => x.key === key); $('dlg').close(); open(`Close ${j.name}?`, '<p>Its history is kept. The jar has to be empty first, so move any money out and remove its goals.</p>', 'Close jar', () => act('closeJar', { child: +c, jar: key, seen: seenJar(j) }, 'Jar closed')); },
   finish: (i) => act('finishChore', chosen(i), 'Nice work. Waiting for a parent.'),
   redo: (i) => act('redoChore', chosen(i), 'Sent back'),
   approve: (i) => act('approveChore', chosen(i), 'Chore paid'),
@@ -380,9 +387,9 @@ const A = {
   undo: (g) => act('undo', { grp: g }, 'Opposite entry added'),
   newkid() { A.editkid(); },
   editkid(i) {
-    const k = i ? kid(i) : { name: '', allowance: 500, weekday: 6, rate: 1, debt: 0, debtRate: 0, jars: [['spend', 'Spend', 50], ['save', 'Save', 40], ['give', 'Give', 10]].map(([key, name, pct]) => ({ key, name, pct })) }, js = k.jars.filter((j) => j.kind !== 'hustle');
-    open(i ? 'Edit ' + k.name : 'Add a child', inp('name', 'First name or nickname', k.name, 'autocomplete="off"') + (i ? '' : inp('username', 'Username they sign in with', '', 'autocomplete="off" autocapitalize="none"')) + secret('pw', i ? 'New PIN or password (blank keeps the old one)' : 'PIN or password, at least 6 characters', 'new-password') + inp('amt', 'Allowance', (k.allowance / 100).toFixed(2), num) + sel('wday', 'Paid', [...DAYS.map((d, n) => [n, `Every ${d}`]), ['month', 'On the 1st of every month']], k.monthly ? 'month' : k.weekday) + `<div class="three">${js.map((j) => `<div>${inp('pct-' + esc(j.key), esc(j.name) + ' %', j.pct, 'type="number" inputmode="numeric" min="0" max="100"')}</div>`).join('')}</div>` + inp('rate', 'Monthly interest on savings, %', k.rate, num) + `<h3 style="margin-top:20px">Going below zero</h3>` + inp('debt', 'How far their Spend jar can go below zero (0 for never)', (k.debt / 100).toFixed(2), num) + inp('drate', 'Monthly interest on what they owe, %', k.debtRate, num) + '<p class="soft" style="margin-top:10px">Interest is added on the 1st, before a monthly allowance is paid. Other jars never go below zero.</p>', 'Save', () => act(i ? 'editChild' : 'addChild', {
-      ...(i ? { child: +i, seen: k.seen } : { username: val('username') }), debt: val('debt') === '' ? 0 : cents('debt'), debtRate: Number(val('drate')) || 0, name: val('name'), password: $('f-pw').value, allowance: cents('amt'), monthly: val('wday') === 'month', weekday: val('wday') === 'month' ? k.weekday : +val('wday'), rate: Number(val('rate')) || 0, split: Object.fromEntries(js.map((j) => [j.key, Number(val('pct-' + j.key))])),
+    const k = i ? kid(i) : { name: '', allowance: 500, weekday: 6, debt: 0, debtRate: 0, jars: [['spend', 'Spend', 50, 0], ['save', 'Save', 40, 1], ['give', 'Give', 10, 0]].map(([key, name, pct, rate]) => ({ key, name, pct, rate })) }, js = k.jars.filter((j) => j.kind !== 'hustle');
+    open(i ? 'Edit ' + k.name : 'Add a child', inp('name', 'First name or nickname', k.name, 'autocomplete="off"') + (i ? '' : inp('username', 'Username they sign in with', '', 'autocomplete="off" autocapitalize="none"')) + secret('pw', i ? 'New PIN or password (blank keeps the old one)' : 'PIN or password, at least 6 characters', 'new-password') + inp('amt', 'Allowance', (k.allowance / 100).toFixed(2), num) + sel('wday', 'Paid', [...DAYS.map((d, n) => [n, `Every ${d}`]), ['month', 'On the 1st of every month']], k.monthly ? 'month' : k.weekday) + `<div class="rates" role="group" aria-label="Jars"><b>Jar</b><b>Share of allowance, %</b><b>Monthly interest, %</b>${k.jars.map((j) => `<span>${esc(j.name)}</span>${j.kind === 'hustle' ? '<span class="soft">None</span>' : cell('pct-' + j.key, `${j.name}, share of allowance, percent`, j.pct, 'inputmode="numeric"')}${cell('rate-' + j.key, `${j.name}, monthly interest, percent`, j.rate, 'inputmode="decimal"')}`).join('')}</div>` + `<h3 style="margin-top:20px">Going below zero</h3>` + inp('debt', 'How far their Spend jar can go below zero (0 for never)', (k.debt / 100).toFixed(2), num) + inp('drate', 'Monthly interest on what they owe, %', k.debtRate, num) + '<p class="soft" style="margin-top:10px">Interest is added on the 1st, before a monthly allowance is paid. Other jars never go below zero.</p>', 'Save', () => act(i ? 'editChild' : 'addChild', {
+      ...(i ? { child: +i, seen: k.seen } : { username: val('username') }), debt: val('debt') === '' ? 0 : cents('debt'), debtRate: Number(val('drate')) || 0, name: val('name'), password: $('f-pw').value, allowance: cents('amt'), monthly: val('wday') === 'month', weekday: val('wday') === 'month' ? k.weekday : +val('wday'), rates: Object.fromEntries(k.jars.map((j) => [j.key, pc('rate-' + j.key)])), split: Object.fromEntries(js.map((j) => [j.key, Number(val('pct-' + j.key))])),
     }, 'Saved'));
   },
   archive(i) { open(`Archive ${kid(i).name}?`, '<p>Their allowance stops, they are signed out, and they disappear from the app. Their history is kept, and you can restore them later in Settings.</p>', 'Archive', () => act('archiveChild', { child: +i }, 'Archived')); },

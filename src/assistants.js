@@ -121,8 +121,9 @@ export class Assistants {
     if (!to) no('This link is not valid. Start again from the assistant.');
     if (q.response_type !== 'code' || q.code_challenge_method !== 'S256' || !/^[\w-]{43}$/.test(q.code_challenge ?? '')) no("This assistant doesn't sign in the way Dimbledime needs.");
     if (q.resource && ![`${base}/mcp`, `${base}/mcp/`, base, `${base}/`].includes(q.resource)) no('This link is for a different app. Start again from the assistant.');
-    const app = to.href === CURSOR, known = app ? 'Grok Bot or Cursor' : KNOWN.find(([, is]) => to.protocol === 'https:' && is(to))?.[0] ?? null, here = loopback(to);
-    return { client: c, to, known, here, name: known ?? (c.name || (here ? 'Program' : to.hostname)).slice(0, 30), site: here ? 'this computer' : app ? 'the Cursor app' : to.hostname };
+    // Any program on a device can claim an app address, so the page warns about that one instead of calling it known.
+    const app = to.href === CURSOR, known = KNOWN.find(([, is]) => to.protocol === 'https:' && is(to))?.[0] ?? null, here = loopback(to);
+    return { client: c, to, known, here, app, name: known ?? (c.name || (here ? 'Program' : to.hostname)).slice(0, 30), site: here ? 'this computer' : app ? 'the Cursor app' : to.hostname };
   }
   // The reset command runs on its own, so it can't clear codes held here. A code only counts while the password it was
   // approved with is still the password.
@@ -210,8 +211,8 @@ export class Assistants {
       const s = this.bank.state(me, 1), k = s.kids[0], tidy = (t, what, id) => this.#tidy(bot, t, this.#author(what, id)), name = (key) => this.#hide(bot, k.jars.find((j) => j.key === key)?.name ?? key);
       return {
         id: k.id, name: k.name, total: usd(Object.values(k.bal).reduce((a, b) => a + b, 0)),
-        jars: k.jars.map((j) => ({ id: `id:${j.key}`, name: name(j.key), balance: usd(k.bal[j.key]), type: { spend: 'spending', save: 'savings', give: 'giving', hustle: 'side hustle' }[j.kind], share_of_allowance_percent: j.pct })),
-        allowance: { amount: usd(k.allowance), every: k.monthly ? 'month' : 'week', next: k.next }, savings_interest_percent_a_month: k.rate,
+        jars: k.jars.map((j) => ({ id: `id:${j.key}`, name: name(j.key), balance: usd(k.bal[j.key]), type: { spend: 'spending', save: 'savings', give: 'giving', hustle: 'side hustle' }[j.kind], share_of_allowance_percent: j.pct, interest_percent_a_month: j.rate })),
+        allowance: { amount: usd(k.allowance), every: k.monthly ? 'month' : 'week', next: k.next },
         ...(k.debt && { spending_can_go_below_zero_by: usd(k.debt) }),
         goals: s.goals.map((g) => ({ name: tidy(g.name, 'goal', g.id), jar: name(g.jar), jar_id: `id:${g.jar}`, target: usd(g.target) })),
         chores: s.chores.map((c) => ({ id: c.id, version: this.#version(c), title: tidy(c.title, 'chore', c.chore), pays: usd(c.pay), ...(c.cost && { costs_if_missed: usd(c.cost) }), status: { todo: 'to do', waiting: 'done, waiting for a parent', late: 'not done in time', done: c.missed ? 'missed' : 'done' }[c.status], ...(c.ends && c.status === 'todo' && { finish_before: c.ends }) })),
