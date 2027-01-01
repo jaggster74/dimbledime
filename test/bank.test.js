@@ -1681,6 +1681,22 @@ test('an assistant signs in the way the standard says, once per code, and only w
   await f.app.close();
 });
 
+test('Grok Bot and Cursor can sign in with each address they list', async () => {
+  const f = await family(), all = ['cursor://anysphere.cursor-mcp/oauth/callback', 'https://www.cursor.com/agents/mcp/oauth/callback', 'http://localhost:8787/callback']; await f.mom.call('/api/assistants/open', {});
+  const r = await register(f, { redirect_uris: all, client_name: 'Cursor' }); assert.equal(r.status, 201, r.error); assert.deepEqual(r.redirect_uris, all);
+  for (const [uri, known, site] of [[all[0], 'Grok Bot or Cursor', 'the Cursor app'], [all[1], 'Grok Bot or Cursor', 'www.cursor.com'], [all[2], null, 'this computer']]) {
+    const p = pkce(), asked = { client_id: r.client_id, redirect_uri: uri, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256', state: 'xyz', resource: f.base + '/mcp' };
+    const x = await f.mom.call('/api/assistants/ask?' + new URLSearchParams(asked)); assert.deepEqual([x.known, x.site], [known, site]);
+    const y = await f.mom.call('/api/assistants/approve', { asked, name: 'Grok Bot', level: 'read', kids: [f.m], password: PW }); assert.ok(y.to.startsWith(uri + '?code='), y.to);
+    const t = await tokens(f, { grant_type: 'authorization_code', code: new URL(y.to).searchParams.get('code'), code_verifier: p.v, client_id: r.client_id, redirect_uri: uri }); assert.equal((await tool(f, t.access_token, 'family_overview')).error, null);
+  }
+  // Addresses that can't be used are left out, and can't be asked for afterwards.
+  const q = await register(f, { redirect_uris: ['myapp://cb', CLAUDE, 'cursor://evil/oauth/callback'] }); assert.deepEqual(q.redirect_uris, [CLAUDE]);
+  for (const redirect_uri of ['myapp://cb', 'cursor://evil/oauth/callback', all[0]]) assert.equal((await f.mom.call('/api/assistants/ask?' + new URLSearchParams({ client_id: q.client_id, redirect_uri, response_type: 'code', code_challenge: pkce().c, code_challenge_method: 'S256' }))).status, 400);
+  assert.equal((await register(f, { redirect_uris: ['cursor://anysphere.cursor-mcp/other'] })).error, 'invalid_redirect_uri');
+  await f.app.close();
+});
+
 test('programs on a computer may change port, and assistants that want a secret get one', async () => {
   const f = await family(), local = (n) => `http://127.0.0.1:${n}/callback`; await f.mom.call('/api/assistants/open', {});
   const r = await register(f, { redirect_uris: [local(1111)], token_endpoint_auth_method: 'client_secret_basic', client_name: 'Tool' }), p = pkce(), ask = (o) => f.mom.call('/api/assistants/approve', { asked: { client_id: r.client_id, redirect_uri: local(2222), response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256', ...o }, name: 'Tool', level: 'read', kids: [f.m], password: PW });
@@ -1944,4 +1960,21 @@ test('a restored backup or daily copy has no assistant still connected', async (
   f.c.now = new Date('2026-12-23T00:01:00'); f.app.tick(); const daily = readFileSync(join(f.dir, 'snapshots', 'dimbledime-2026-12-23.db')); await f.app.close();
   for (const copy of [file, daily]) { const dir = mkdtempSync(join(tmpdir(), 'jar-')); writeFileSync(join(dir, 'dimbledime.db'), copy); const t = await boot(dir);
   assert.equal((await fetch(t.base + '/mcp', { headers: { authorization: `Bearer ${key}` } })).status, 404); assert.equal(t.app.db.prepare('SELECT COUNT(*) n FROM assistant_tokens').get().n, 0); assert.equal(t.app.db.prepare("SELECT COUNT(*) n FROM requests WHERE status = 'waiting'").get().n, 0); await t.app.close(); }
+});
+
+test('a parent can post a note that everyone sees for a day', async () => {
+  const f = await family(), seen = async (p) => (await p.state()).notice, post = (text, who = f.mom) => who.act('setNotice', { text });
+  assert.equal(await seen(f.maya), null); assert.equal((await post('hi', f.maya)).status, 403); assert.equal((await f.maya.act('clearNotice', {})).status, 403); assert.equal((await post('  ')).status, 400); assert.equal((await post('x'.repeat(141))).status, 400);
+  await post('Updating at 8 PM'); for (const p of [f.mom, f.maya]) assert.deepEqual(await seen(p), { text: 'Updating at 8 PM', by: 'Pat' });
+  await post('007'); assert.equal((await seen(f.maya)).text, '007'); await f.mom.act('clearNotice', {}); assert.equal(await seen(f.maya), null);
+  await post('<b>8</b>'); f.c.now = new Date('2026-12-23T11:59:00'); assert.equal((await seen(f.maya)).text, '<b>8</b>'); f.c.now = new Date('2026-12-23T12:00:00'); assert.equal(await seen(f.maya), null);
+  assert.equal((await fetch(f.base + '/api/state').then((r) => r.json())).notice, undefined); // nobody signed out sees it
+  await f.app.close();
+});
+
+test('checking for new chores uses no numbers and writes nothing when there are none', async () => {
+  const f = await family(), db = f.app.db; for (const every of ['week', 'month', 'need', 'once']) await f.mom.act('addChore', { title: every, every, pay: 100, kids: [f.m] }); await f.mom.act('addChore', { title: 'days', every: 'days', days: 127, pay: 100, kids: [f.m] });
+  const now = () => [db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'turns'").get().seq, db.prepare('SELECT total_changes() AS n').get().n].join(), was = now(); for (let i = 0; i < 50; i++) assert.equal(f.app.bank.catchUp(), false || 0); assert.equal(now(), was);
+  const top = db.prepare('SELECT MAX(id) n FROM turns').get().n; await f.mom.act('addChore', { title: 'next', every: 'once', pay: 100, kids: [f.m] }); assert.equal(db.prepare('SELECT MAX(id) n FROM turns').get().n, top + 1);
+  await f.app.close();
 });

@@ -4,6 +4,8 @@ You can let Claude, Grok, Gemini, ChatGPT or another assistant look at the jars,
 
 It's off until you turn it on. This page is for parents.
 
+**The address to give an assistant is your Dimbledime address with `/mcp` at the end,** such as `https://dimbledime.example.com/mcp`. You can copy it from **Settings**, under **AI assistants**. An assistant that wants the details can read [For the assistant](#for-the-assistant).
+
 ## What an assistant can do
 
 You choose one of these each time you connect one, along with which children it can see:
@@ -43,12 +45,12 @@ Tools that run on your own computer, such as Claude Code, can use your home or T
    | --- | --- |
    | Claude | On the web, open your connectors, then **Add**, **Custom**, **Web**. Choose **Sign in now**, and **Register automatically** if it asks. |
    | Grok | Go to grok.com/connectors, then **New Connector**, then **Custom**. |
-   | Grok Bot | Open **Connect apps**, then **Add a custom connector**. |
+   | Grok Bot | In a chat with your bot, type "Add a custom MCP server called dimbledime at" and the address. Check the address it shows, choose **Add it**, then **Authorize**. Every bot on your account can then use it. |
    | Gemini | On a computer, open gemini.google.com, then **Settings**, **Connected Apps**, **Add a custom app**. Google limits this to some accounts and countries. |
    | ChatGPT | On the web, open **Plugins**, then **+**, then **Add custom MCP server**. Choose **OAuth**. Some plans can only read. |
 
 4. The assistant sends you to a Dimbledime page. **Check that it names the site you started from.** Pick the children and what it can do, type your password, and choose **Connect**.
-5. Ask it, "What are the balances in Dimbledime?"
+5. Start a **new chat**, then ask, "What are the balances in Dimbledime?"
 
 Only approve that page when you've just started connecting something yourself.
 
@@ -62,7 +64,20 @@ grok mcp add --transport http dimbledime YOUR-ADDRESS/mcp --header "Authorizatio
 agy mcp add --type http -H "Authorization: Bearer YOUR-KEY" dimbledime YOUR-ADDRESS/mcp
 ```
 
+Most of these tools look for new connections only when they start, so restart the tool, or start a new session, while Dimbledime is running.
+
 Treat a key like a password. Never paste it into a chat, and make a separate one for each tool.
+
+## For the assistant
+
+You can send your assistant a link to this page. This part is for it.
+
+- **Address:** the family's Dimbledime address plus `/mcp`. It speaks the Model Context Protocol over streamable HTTP. Use that, and not the app's own `/api` addresses.
+- **Sign-in:** OAuth 2.1 with PKCE and dynamic client registration, or a key sent as `Authorization: Bearer`. Discovery starts at `/.well-known/oauth-protected-resource/mcp`. A parent approves each connection in a browser. Never ask for a parent's password or a key in a chat.
+- **Answers "not found":** nothing is connected, and no parent has chosen **Connect an assistant** in the last 15 minutes. Ask the parent to do that, then try again.
+- **Shows a Cloudflare sign-in page:** the parent hasn't [let assistants through Cloudflare](#let-assistants-through-cloudflare) yet. Don't try to get around it.
+- **Tools for reading:** `family_overview`, `money_history`.
+- **Tools for changes,** only with read and write: `record_spending`, `add_money`, `move_money`, `add_goal`, `add_chore`, `mark_chore_done`. Some wait for a parent, and the answer says so.
 
 ## Change or disconnect one
 

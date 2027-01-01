@@ -53,6 +53,8 @@ Choose **Settings > Add a parent**. They can do everything you can. Do this even
 
 **Undo** doesn't erase anything. It adds an opposite entry, so the history always shows what happened.
 
+To tell everyone something, go to **Settings** and tap **Write one** under **Note to the family**. It shows at the top of everyone's app for a day, or until you remove it.
+
 ## More jars
 
 Every child starts with Spend, Save and Give. You or your child can add more, up to 12 in all:

@@ -88,6 +88,8 @@ export class Bank {
     if (to.role === 'child') this.post(to.id, { [this.jar(to.id, toJar).key]: c }, into, kind, { by, grp, other: from.id });
   }
   person(v) { return this.one('SELECT id, name, role FROM users WHERE id = ? AND active = 1', id(v)) || no('Pick who gets it.', 404); }
+  // A parent's note to everyone, until it's a day old. Kept as JSON text, so a note that is only digits stays as typed.
+  notice() { const v = this.one("SELECT value FROM settings WHERE key = 'notice'")?.value, n = v && JSON.parse(v); return n && n.until > this.clock().getTime() ? { text: n.text, by: n.by } : null; }
   setting(k) { return this.one('SELECT value FROM settings WHERE key = ?', k).value; }
 
   // Pays everything due up to today, oldest first, so a server that was off catches up exactly once.
@@ -148,7 +150,8 @@ export class Bank {
   // is only marked late, and a parent decides. Turns missed while the server was off are never made up.
   deal() {
     const t = this.today(); let n = 0; const go = (...a) => { n += Number(this.run(...a).changes); };
-    const start = (c, child, key, day) => go('INSERT OR IGNORE INTO turns (chore, child, key, day, title, pay, cost, every) VALUES (?,?,?,?,?,?,?,?)', c.id, child, key, day, c.title, c.pay, c.cost, c.every);
+    // Checked first, because even an ignored insert uses up a number and writes to the disk.
+    const start = (c, child, key, day) => this.one('SELECT 1 FROM turns WHERE chore = ? AND key = ?', c.id, key) || go('INSERT OR IGNORE INTO turns (chore, child, key, day, title, pay, cost, every) VALUES (?,?,?,?,?,?,?,?)', c.id, child, key, day, c.title, c.pay, c.cost, c.every);
     for (const c of this.all('SELECT * FROM chores WHERE active = 1')) {
       const kids = this.choreKids(c); if (!kids.length) continue;
       const on = inSeason(c, t), who = this.whose(c, t, kids);
@@ -238,7 +241,7 @@ export class Bank {
       answers: parent ? [] : this.all("SELECT id, kind, amount, paid, note, reply, status, answered FROM requests WHERE child = ? AND assistant IS NULL AND status IN ('approved','declined') AND answered >= ? ORDER BY answered DESC, id DESC LIMIT 5", me.id, plus(this.today(), -14)),
       // Names only, so children can pick who to pay. Never a brother's or sister's username, jars or balance.
       family: this.all('SELECT id, name, role FROM users WHERE active = 1 AND id <> ? ORDER BY role, id', me.id),
-      freeSend: this.setting('free_send'),
+      freeSend: this.setting('free_send'), notice: this.notice(),
       // Who has asked whom for money. Parents also see what children ask each other.
       asks: this.all(`SELECT q.id, q.asker, q.payer, q.amount, q.note, q.status, q.day, q.nudged, q.answered FROM asks q JOIN users a ON a.id = q.asker AND a.active = 1 JOIN users p ON p.id = q.payer AND p.active = 1
         WHERE (q.asker = ? OR q.payer = ? OR ?) AND (q.status IN ('waiting','checking') OR (q.asker = ? AND q.status IN ('paid','declined') AND q.answered >= ?)) ORDER BY q.id`, me.id, me.id, parent ? 1 : 0, me.id, plus(this.today(), -7)),
@@ -496,6 +499,8 @@ const ACTIONS = {
     b.run('INSERT OR IGNORE INTO thanks (grp, user) VALUES (?,?)', r.grp, me.id);
   } },
   transfer: { who: P, run(b, me, a) { const k = b.child(a.child), to = b.child(a.to); b.pay({ id: k.id }, b.jar(k.id, a.jar).key, { id: to.id, role: 'child' }, cents(a.amount), 'send', `To ${to.name}: ${note(a.note, 'transfer')}`, `From ${k.name}: ${note(a.note, 'transfer')}`, me.id); } },
+  setNotice: { who: P, run(b, me, a) { b.run("INSERT INTO settings VALUES ('notice', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify({ text: text(a.text, 'Note', 140), by: me.name, until: b.clock().getTime() + 86_400_000 })); } },
+  clearNotice: { who: P, run(b) { b.run("DELETE FROM settings WHERE key = 'notice'"); } },
   setFreeSend: { who: P, run(b, me, a) { b.run("UPDATE settings SET value = ? WHERE key = 'free_send'", cents(a.amount, 0)); } },
 
   // Requests: spend my money, pay me back, or add money I earned and handed over.

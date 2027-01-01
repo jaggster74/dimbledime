@@ -9,6 +9,16 @@ const nice = (s) => { const [y, m, d] = s.split('-').map(Number); return new Dat
 let S = null, tab = 'home', limit = 60, submit = null, toastT, live = null;
 
 // Server
+// While the app is stopped, a proxy or tunnel in front of it answers for it, with a page of its own.
+const DOWN = 'Dimbledime is being updated or is off right now. This page will catch up by itself when it\'s back.';
+const LOST = "Can't reach Dimbledime. Trying again.";
+const isDown = (r) => [502, 503, 504, 530].includes(r.status) || (r.status >= 520 && r.status <= 527);
+function unreachable(banner, data) {
+  $('off').textContent = banner; $('off').hidden = false;
+  if (!S) $('main').innerHTML = '<p style="margin-top:20px">The jars will show here as soon as it\'s back.</p>';
+  // An answer can get lost after something was saved, so don't promise either way.
+  throw new Error(data ? "Dimbledime can't be reached right now, so this may not have been saved. Cancel, and check when it's back." : "Dimbledime can't be reached right now.");
+}
 async function call(path, data, file) {
   let r;
   try { r = await fetch(path, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}); }
@@ -23,12 +33,16 @@ async function call(path, data, file) {
       $('off').hidden = false;
       throw new Error(`Your sign-in expired. Nothing was changed. ${$('dlg').open ? 'Copy anything you need, then tap Cancel.' : 'Tap "Sign in again" at the top.'}`);
     }
-    $('off').textContent = "Can't reach the server. Trying again."; $('off').hidden = false;
-    throw new Error("Can't reach the server. Nothing was changed.");
+    unreachable(LOST, data);
   }
+  // The app itself always answers in JSON, apart from downloads, which are never a web page. Anything else came from
+  // something in front of it, even with a status that says all is well.
+  const type = r.headers.get('content-type') ?? '';
+  if (isDown(r) && r.status !== 503) unreachable(DOWN, data); // never the app's own, even in JSON
+  if (!/json/.test(type) && !(file && r.ok && !/html/.test(type))) unreachable(isDown(r) ? DOWN : LOST, data);
+  if (file && r.ok) return $('off').hidden = true, { name: /filename="([^"]+)"/.exec(r.headers.get('content-disposition'))?.[1] ?? 'dimbledime', blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
+  const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
   $('off').hidden = true;
-  if (file && r.ok) return { name: /filename="([^"]+)"/.exec(r.headers.get('content-disposition'))?.[1] ?? 'dimbledime', blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
-  const v = await r.json().catch(() => ({}));
   if (r.status === 401 && S?.me) { S = {}; $('dlg').close(); setTimeout(load); }
   if (!r.ok) throw Object.assign(new Error(v.error || 'Something went wrong.'), { status: r.status });
   return v;
@@ -79,6 +93,7 @@ function listen() {
   if (live && live.readyState !== 2) return;
   live = new EventSource('/api/events');
   live.onmessage = load; // also fires on every reconnect, so missed changes are picked up
+  const mine = live; live.onerror = () => setTimeout(() => { if (live === mine && mine.readyState !== 1) load(); }, 1500); // says so if it's down, rather than waiting for a tap
 }
 // A chore's turn as it is on the screen now.
 const chosen = (i) => { const c = S.chores.find((x) => x.id === +i); return { id: +i, seen: c?.seen }; };
@@ -230,11 +245,12 @@ function draw() {
       m = '<h2>Children</h2>' + list(S.kids.map((k) => `<div class="row"><div class="grow"><b>${esc(k.name)}</b><small>${usd(k.allowance)} ${k.monthly ? 'on the 1st of each month' : 'every ' + DAYS[k.weekday]}, ${k.rate}% monthly interest</small>${k.debt || k.debtRate ? `<small>Spend can go down to ${usd(-k.debt)}, ${k.debtRate}% monthly interest on what they owe</small>` : ''}<small>${k.jars.filter((j) => j.pct).map((j) => esc(j.name) + ' ' + j.pct + '%').join(', ')}</small><small>Username: ${esc(k.username)}</small></div><div class="btns">${btn('editkid', k.id, 'Edit')}${btn('archive', k.id, 'Archive')}</div></div>`), 'No children yet.') + `<p style="margin-top:14px">${btn('newkid', '', 'Add a child', 1)}</p>`;
       m += '<h2>Parents</h2><div>' + S.parents.map((p) => `<div class="row"><div class="grow"><b>${esc(p.name)}</b><small>Username: ${esc(p.username)}</small></div>${p.id === S.me.id ? '' : btn('archparent', p.id, 'Archive')}</div>`).join('') + `</div><p style="margin-top:14px">${btn('newparent', '', 'Add a parent')}</p>`;
       m += `<h2>Family rules</h2><div class="row"><div class="grow"><b>Children paying each other or you</b><small>${S.freeSend ? `Up to ${usd(S.freeSend)} a day each without asking. More needs your OK.` : 'Every payment needs your OK.'}</small></div>${btn('free', '', 'Change')}</div><div class="row"><div class="grow"><b>Chore turns</b><small>The next child takes over every ${DAYS[S.weekDay]}.</small></div>${btn('weekday', '', 'Change')}</div>`;
+      m += `<h2>Note to the family</h2><div class="row"><div class="grow">${S.notice ? `<b>${esc(S.notice.text)}</b><small>From ${esc(S.notice.by)}. Goes away by itself after a day.</small>` : '<small>Shows at the top of everyone\'s app for a day, such as “Updating at 8 PM.”</small>'}</div>${S.notice ? btn('nonote', '', 'Remove') : btn('newnote', '', 'Write one')}</div>`;
       m += '<h2>Import history</h2>' + (S.kids.length ? `<p>Bring in balances and history from FamZoo, or any spreadsheet saved as CSV.</p><p class="btns" style="margin-top:12px">${btn('import', '', 'Import a file')}</p>` : '<p class="soft">Add your children first.</p>') + (S.imports.length ? '<div style="margin-top:10px">' + S.imports.map((x) => `<div class="row"><div class="grow"><b>${esc(x.file)}</b><small>${x.entries} ${x.entries === 1 ? 'entry' : 'entries'}, ${nice(x.day)}${x.undone ? ' (undone)' : ''}</small></div>${x.undone ? '' : btn('unimport', x.id, 'Undo')}</div>`).join('') + '</div>' : '');
       m += `<h2>Your records</h2><div><div class="row"><div class="grow"><b>Spreadsheet</b><small>Every entry for every child, for Excel or Google Sheets.</small></div>${btn('history', '', 'Download')}</div><div class="row"><div class="grow"><b>Full backup</b><small>Everything in the app, ready to restore. Keep it on another device.</small><small>Last downloaded: ${S.copies.saved ? nice(S.copies.saved) + ', ' + S.copies.saved.slice(0, 4) : 'never'}</small></div>${btn('backup', '', 'Download')}</div></div>`;
       const h = S.assistants;
       m += '<h2>AI assistants</h2><p>Connect Claude, Grok, Gemini, ChatGPT or another assistant, and ask it about the jars.</p>'
-        + (h.open ? `<div class="note"><p><b>Ready to connect for ${h.open} more ${h.open === 1 ? 'minute' : 'minutes'}.</b> In the assistant's settings, add a custom connector and paste this address:</p><p style="margin:8px 0"><code>${esc(h.address)}</code></p>${h.address.startsWith('https:') ? '' : "<p>Assistants on the web can't reach this address. They need one that starts with https and works away from home.</p>"}<p class="btns" style="margin-top:8px">${btn('copyaddress', '', 'Copy address', 1)}${btn('closebots', '', 'Stop')}</p></div>` : '')
+        + (h.open ? `<div class="note"><p><b>Ready to connect for ${h.open} more ${h.open === 1 ? 'minute' : 'minutes'}.</b> In the assistant's settings, add a custom connector and paste this address:</p><p style="margin:8px 0"><code>${esc(h.address)}</code></p>${h.address.startsWith('https:') ? '' : "<p>Assistants on the web can't reach this address. They need one that starts with https and works away from home.</p>"}<p class="btns" style="margin-top:8px">${btn('copyaddress', '', 'Copy address', 1)}${btn('closebots', '', 'Stop')}</p></div>` : `<div class="row"><div class="grow"><b>Address for assistants</b><small><code>${esc(h.address)}</code></small><small>A new one can use it only after you choose Connect an assistant, or make it a key.</small></div>${btn('copyaddress', '', 'Copy')}</div><p class="soft" style="margin-top:10px"><a href="https://github.com/jaggster74/dimbledime/blob/main/docs/assistants.md" target="_blank" rel="noopener">How to connect one</a></p>`)
         + (h.list.length ? '<div style="margin-top:10px">' + h.list.map((b) => `<div class="row stack"><div class="grow"><b>${esc(b.name)}</b><small>${b.level === 'read' ? 'Read only' : b.free ? `Read and write, up to ${usd(b.free)} a day without your OK` : 'Read and write, with your OK'}</small><small>${b.kids.map((i) => kid(i)?.name).filter(Boolean).map(esc).join(', ') || 'No children'}</small><small>${b.site === 'this computer' ? 'A program on a computer' : b.site ? 'Connected to ' + esc(b.site) : 'Uses a key'}. Added by ${esc(b.by)} ${nice(b.day)}. ${b.used ? 'Last used ' + nice(b.used) : 'Not used yet'}.</small></div><div class="btns">${btn('editbot', b.id, 'Change')}${btn('endbot', b.id, 'Disconnect')}</div></div>`).join('') + '</div>' : '')
         + (S.kids.length ? `<p class="btns" style="margin-top:14px">${h.open ? '' : btn('openbots', '', 'Connect an assistant')}${btn('newkey', '', 'Make a key')}</p>` : '<p class="soft" style="margin-top:10px">Add your children first.</p>');
       if (S.archived.length) m += '<h2>Archived</h2><div>' + S.archived.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b><small>${u.role === 'child' ? 'Child' : 'Parent'}, username: ${esc(u.username)}</small></div>${btn('restore', u.id, 'Restore')}</div>`).join('') + '</div>';
@@ -242,6 +258,7 @@ function draw() {
     else m = `<h2>Your history</h2><p>A spreadsheet of everything in and out of your jars.</p><p class="btns" style="margin-top:12px">${btn('history', '', 'Download')}</p>`;
     m += `<h2>Your account</h2><p class="btns">${btn('password', '', 'Change password')}${btn('logout', '', 'Sign out')}</p>${MINE ? `<p class="soft" style="margin-top:28px">Dimbledime version ${esc(MINE)}</p>` : ''}`;
   }
+  if (S.notice && tab !== 'set') m = `<p class="note" style="margin-top:20px"><b>${esc(S.notice.by)}:</b> ${esc(S.notice.text)}</p>` + m;
   $('hero').innerHTML = `<h1>${title}</h1>${sub}`; $('main').innerHTML = m;
 }
 function signIn() {
@@ -301,6 +318,8 @@ const A = {
   part(i) { const a = S.requests.find((x) => x.id === +i); open('Approve a different amount', `<p>${wants(a, 1)}</p>` + inp('amt', `Approve how much? Up to ${usd(a.amount)}`, (a.amount / 100).toFixed(2), num) + inp('reply', 'Message (optional)', '', 'maxlength="80"'), 'Approve', () => act('approveRequest', { id: +i, amount: cents('amt'), reply: val('reply') }, 'Approved')); if (['spend', 'send'].includes(a.kind)) watch(kid(a.child), undefined, a.jar); },
   no(i) { const a = S.requests.find((x) => x.id === +i); open('Decline this?', `<p>${wants(a, 1)}</p>` + inp('reply', 'Tell them why (optional)', '', 'maxlength="80"'), 'Decline', () => act('declineRequest', { id: +i, reply: val('reply') }, 'Declined')); },
   cancelreq: (i) => act('cancelRequest', { id: +i }, 'Request cancelled'),
+  newnote() { open('Note to the family', inp('note', 'Note', '', 'maxlength="140"'), 'Post', () => act('setNotice', { text: $('f-note').value }, 'Posted')); },
+  nonote: () => act('clearNotice', {}, 'Removed'),
   free() { open('Paying without asking', '<p>How much can each child send in a day, to a brother, sister or parent, without your OK? Use 0 to approve every payment.</p>' + inp('amt', 'Amount a day', (S.freeSend / 100).toFixed(2), num), 'Save', () => act('setFreeSend', { amount: cents('amt') }, 'Saved')); },
   newjar(i) { open('Add a jar', inp('name', 'Name', '', 'maxlength="24" autocomplete="off"') + sel('kind', 'What is it for?', [['save', 'Saving for something'], ['spend', 'Spending on something'], ['hustle', 'A side hustle']]) + colors(COLORS.find((c) => !kid(i).jars.some((j) => j.color === c)) ?? 'green') + '<p class="soft" style="margin-top:10px">Savings jars earn interest if you get any. Side-hustle jars show what came in, what went out and what was made.</p>', 'Add jar', () => act('addJar', { child: +i, name: val('name'), kind: val('kind'), color: val('color') }, 'Jar added')); },
   async jar(i) {

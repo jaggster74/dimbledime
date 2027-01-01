@@ -16,16 +16,21 @@ const token = (kind) => `dd${kind}_${randomBytes(32).toString('base64url')}`;
 const same = (a, b) => { const x = Buffer.from(sha(String(a))), y = Buffer.from(sha(String(b))); return timingSafeEqual(x, y); };
 const no = (m, s) => { throw new Problem(m, s); };
 
+// Grok Bot signs in through its owner's Cursor account, which lists this app address beside its web one. No other app
+// address is taken. If another app caught the answer, it still couldn't use it without the secret the sign-in began with.
+const CURSOR = 'cursor://anysphere.cursor-mcp/oauth/callback';
 // Addresses these services are known to send people back to. Anything else can still connect, with a warning.
 const KNOWN = [
   ['Claude', (u) => ['claude.ai', 'claude.com'].includes(u.hostname)],
   ['ChatGPT', (u) => ['chatgpt.com', 'chat.openai.com'].includes(u.hostname)],
   ['Grok', (u) => ['grok.com', 'grok.x.ai'].includes(u.hostname)],
   ['Gemini', (u) => u.hostname === 'oauth-redirect.googleusercontent.com' && u.pathname.startsWith('/r/user_bound_custom-mcp-')],
+  ['Grok Bot or Cursor', (u) => ['www.cursor.com', 'cursor.com'].includes(u.hostname) && u.pathname === '/agents/mcp/oauth/callback'],
 ];
 const loopback = (u) => ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
 const address = (v) => {
   if (typeof v !== 'string' || v.length > 600) return null;
+  if (v === CURSOR) return new URL(v);
   let u; try { u = new URL(v); } catch { return null; }
   return !u.username && !u.password && !v.includes('#') && (u.protocol === 'https:' || (u.protocol === 'http:' && loopback(u))) ? u : null;
 };
@@ -98,8 +103,9 @@ export class Assistants {
   register(a, from = '') {
     if (!this.isOpen) bad('access_denied', 'To connect an assistant, a parent first opens Settings in Dimbledime and chooses Connect an assistant.', 403);
     if (!this.#register.each.ok(from) || !this.#register.all.ok()) bad('temporarily_unavailable', 'Too many tries. Wait 15 minutes.', 429);
-    const uris = a.redirect_uris;
-    if (!Array.isArray(uris) || !uris.length || uris.length > 10 || !uris.every(address)) bad('invalid_redirect_uri', 'Each redirect_uri must be an https address, or http on this computer.');
+    // Some assistants list every address they have. Only the ones that can be used are kept, and the answer says which.
+    const given = a.redirect_uris, uris = Array.isArray(given) && given.length <= 10 ? given.filter(address) : [];
+    if (!uris.length) bad('invalid_redirect_uri', 'Each redirect_uri must be an https address, or http on this computer.');
     const name = typeof a.client_name === 'string' ? a.client_name.trim().slice(0, 60) : '', how = ['client_secret_basic', 'client_secret_post'].includes(a.token_endpoint_auth_method) ? a.token_endpoint_auth_method : 'none';
     const id = token('c'), secret = how === 'none' ? null : token('s');
     this.run('INSERT INTO assistant_clients (id, name, uris, secret_hash, at) VALUES (?,?,?,?,?)', id, name, JSON.stringify(uris), secret && sha(secret), this.now());
@@ -115,8 +121,8 @@ export class Assistants {
     if (!to) no('This link is not valid. Start again from the assistant.');
     if (q.response_type !== 'code' || q.code_challenge_method !== 'S256' || !/^[\w-]{43}$/.test(q.code_challenge ?? '')) no("This assistant doesn't sign in the way Dimbledime needs.");
     if (q.resource && ![`${base}/mcp`, `${base}/mcp/`, base, `${base}/`].includes(q.resource)) no('This link is for a different app. Start again from the assistant.');
-    const known = KNOWN.find(([, is]) => to.protocol === 'https:' && is(to))?.[0] ?? null, here = loopback(to);
-    return { client: c, to, known, here, name: known ?? (c.name || (here ? 'Program' : to.hostname)).slice(0, 30), site: here ? 'this computer' : to.hostname };
+    const app = to.href === CURSOR, known = app ? 'Grok Bot or Cursor' : KNOWN.find(([, is]) => to.protocol === 'https:' && is(to))?.[0] ?? null, here = loopback(to);
+    return { client: c, to, known, here, name: known ?? (c.name || (here ? 'Program' : to.hostname)).slice(0, 30), site: here ? 'this computer' : app ? 'the Cursor app' : to.hostname };
   }
   // The reset command runs on its own, so it can't clear codes held here. A code only counts while the password it was
   // approved with is still the password.
