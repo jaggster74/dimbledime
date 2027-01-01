@@ -48,7 +48,7 @@ Tools that run on your own computer, such as Claude Code, can use your home or T
    | ChatGPT | On the web, open **Plugins**, then **+**, then **Add custom MCP server**. Choose **OAuth**. Some plans can only read. |
 
 4. The assistant sends you to a Dimbledime page. **Check that it names the site you started from.** Pick the children and what it can do, type your password, and choose **Connect**.
-5. Ask it, "What are the balances in Dimbledime?"
+5. Start a **new chat**, then ask, "What are the balances in Dimbledime?"
 
 Only approve that page when you've just started connecting something yourself.
 
@@ -61,6 +61,8 @@ claude mcp add --transport http dimbledime YOUR-ADDRESS/mcp --header "Authorizat
 grok mcp add --transport http dimbledime YOUR-ADDRESS/mcp --header "Authorization: Bearer YOUR-KEY"
 agy mcp add --type http -H "Authorization: Bearer YOUR-KEY" dimbledime YOUR-ADDRESS/mcp
 ```
+
+Most of these tools look for new connections only when they start, so restart the tool, or start a new session, while Dimbledime is running.
 
 Treat a key like a password. Never paste it into a chat, and make a separate one for each tool.
 

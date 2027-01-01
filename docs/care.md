@@ -55,17 +55,18 @@ If it doesn't say `Restored`, stop and [get help](use-ai.md). The records from j
 
 ## Update
 
-1. [Back up](#back-up) first.
-2. Download the new version and unzip it into a **new** folder.
-3. Copy your `.env` file from the old folder to the new one. On a Mac, press Command+Shift+Period to see it.
-4. Open a terminal in the new folder and run:
+1. Let everyone know. In **Settings**, under **Note to the family**, post something like "Updating at 8 PM." Nothing can be changed while the app is down, and it says so.
+2. [Back up](#back-up).
+3. Download the new version and unzip it into a **new** folder.
+4. Copy your `.env` file from the old folder to the new one. On a Mac, press Command+Shift+Period to see it.
+5. Open a terminal in the new folder and run:
 
    ```
    docker compose up -d --build
    ```
 
-5. Check the jars. Your records carry over, because Docker keeps them outside the folder.
-6. Once you're happy, delete the old folder. If it has a **my-backups** folder, move that to the new one first.
+6. Check the jars, and remove the note. Your records carry over, because Docker keeps them outside the folder.
+7. Once you're happy, delete the old folder. If it has a **my-backups** folder, move that to the new one first.
 
 ## Once a month
 
@@ -102,7 +103,7 @@ Start with these three checks:
 | "port is already allocated" | Another program is using that port. In `.env`, change `HOST_PORT=8420` to `HOST_PORT=8425`, start again, and use `8425` in the address. |
 | It works on the computer but not on phones | Check the phone is on the same Wi-Fi and not a guest network. Then [look up the computer's address](install.md#8-open-it-on-phones) again. |
 | The app looks the same after an update | Close the app completely and open it again. Coming from a version before 0.6.1, also clear **Cached images and files** in your browser. You can leave cookies alone. Then check the version at the bottom of **Settings**. |
-| "Can't reach the server" in the app | The computer is off, asleep or offline. The app reconnects by itself. |
+| "Can't reach Dimbledime" or "being updated or is off right now" in the app | The computer is off, asleep or offline, or Dimbledime is stopped. The app reconnects by itself. |
 | Too many tries | Wait 15 minutes, or longer if it keeps happening. Setting a new password also unlocks it. |
 
 Still stuck? [Ask an AI assistant](use-ai.md) and give it the message you see. You can also [send a question](https://docs.google.com/forms/d/e/1FAIpQLScJDmNFfGXT0JyIJRpKBih8eh6hMg5JcSNaFqvTfK7HEzeC9Q/viewform) with a short private Google Form that needs no account, but replies aren't guaranteed.

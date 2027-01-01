@@ -4,6 +4,18 @@ What changed in each version of Dimbledime, newest first. Dates are when the ver
 
 The version you have is at the bottom of **Settings** in the app. In versions before 0.6.0, open `package.json` in your Dimbledime folder and look for `version`. To get a newer one, follow [Update](docs/care.md#update).
 
+## 0.10.1 (2026-12-31)
+
+**New**
+
+- While Dimbledime is being updated or is off, the app says so and catches up by itself when it's back. Before, people could see "Something went wrong" or an error page.
+- **Note to the family,** in **Settings**. A parent can post a short note that everyone sees for a day, such as "Updating at 8 PM."
+
+**Changed**
+
+- Chores no longer use up a number, or write to the disk, each time the app checks for new ones.
+- The guide for AI assistants says to start a new chat or restart the tool after connecting.
+
 ## 0.10.0 (2026-12-31)
 
 **New**
