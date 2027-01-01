@@ -8,8 +8,9 @@ The version you have is at the bottom of **Settings** in the app. In versions be
 
 **New**
 
-- While Dimbledime is being updated or is off, the app says so and catches up by itself when it's back. Before, people could see "Something went wrong" or an error page.
+- While Dimbledime is being updated or is off, the app says so and catches up by itself when it's back. Before, people could see "Something went wrong" or an error page, and a maintenance page could pass for a saved change.
 - **Note to the family,** in **Settings**. A parent can post a short note that everyone sees for a day, such as "Updating at 8 PM."
+- The address for AI assistants is always shown in **Settings**, and the guide has a part written for the assistant.
 
 **Fixed**
 

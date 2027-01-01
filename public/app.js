@@ -11,6 +11,7 @@ let S = null, tab = 'home', limit = 60, submit = null, toastT, live = null;
 // Server
 // While the app is stopped, a proxy or tunnel in front of it answers for it, with a page of its own.
 const DOWN = 'Dimbledime is being updated or is off right now. This page will catch up by itself when it\'s back.';
+const LOST = "Can't reach Dimbledime. Trying again.";
 const isDown = (r) => [502, 503, 504, 530].includes(r.status) || (r.status >= 520 && r.status <= 527);
 function unreachable(banner, data) {
   $('off').textContent = banner; $('off').hidden = false;
@@ -32,12 +33,15 @@ async function call(path, data, file) {
       $('off').hidden = false;
       throw new Error(`Your sign-in expired. Nothing was changed. ${$('dlg').open ? 'Copy anything you need, then tap Cancel.' : 'Tap "Sign in again" at the top.'}`);
     }
-    unreachable("Can't reach Dimbledime. Trying again.", data);
+    unreachable(LOST, data);
   }
-  if (isDown(r) && !/json/.test(r.headers.get('content-type') ?? '')) unreachable(DOWN, data);
+  // The app itself always answers in JSON, apart from downloads, which are never a web page. Anything else came from
+  // something in front of it, even with a status that says all is well.
+  const type = r.headers.get('content-type') ?? '';
+  if (!/json/.test(type) && !(file && r.ok && !/html/.test(type))) unreachable(isDown(r) ? DOWN : LOST, data);
+  if (file && r.ok) return $('off').hidden = true, { name: /filename="([^"]+)"/.exec(r.headers.get('content-disposition'))?.[1] ?? 'dimbledime', blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
+  const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
   $('off').hidden = true;
-  if (file && r.ok) return { name: /filename="([^"]+)"/.exec(r.headers.get('content-disposition'))?.[1] ?? 'dimbledime', blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
-  const v = await r.json().catch(() => ({}));
   if (r.status === 401 && S?.me) { S = {}; $('dlg').close(); setTimeout(load); }
   if (!r.ok) throw Object.assign(new Error(v.error || 'Something went wrong.'), { status: r.status });
   return v;
@@ -245,7 +249,7 @@ function draw() {
       m += `<h2>Your records</h2><div><div class="row"><div class="grow"><b>Spreadsheet</b><small>Every entry for every child, for Excel or Google Sheets.</small></div>${btn('history', '', 'Download')}</div><div class="row"><div class="grow"><b>Full backup</b><small>Everything in the app, ready to restore. Keep it on another device.</small><small>Last downloaded: ${S.copies.saved ? nice(S.copies.saved) + ', ' + S.copies.saved.slice(0, 4) : 'never'}</small></div>${btn('backup', '', 'Download')}</div></div>`;
       const h = S.assistants;
       m += '<h2>AI assistants</h2><p>Connect Claude, Grok, Gemini, ChatGPT or another assistant, and ask it about the jars.</p>'
-        + (h.open ? `<div class="note"><p><b>Ready to connect for ${h.open} more ${h.open === 1 ? 'minute' : 'minutes'}.</b> In the assistant's settings, add a custom connector and paste this address:</p><p style="margin:8px 0"><code>${esc(h.address)}</code></p>${h.address.startsWith('https:') ? '' : "<p>Assistants on the web can't reach this address. They need one that starts with https and works away from home.</p>"}<p class="btns" style="margin-top:8px">${btn('copyaddress', '', 'Copy address', 1)}${btn('closebots', '', 'Stop')}</p></div>` : '')
+        + (h.open ? `<div class="note"><p><b>Ready to connect for ${h.open} more ${h.open === 1 ? 'minute' : 'minutes'}.</b> In the assistant's settings, add a custom connector and paste this address:</p><p style="margin:8px 0"><code>${esc(h.address)}</code></p>${h.address.startsWith('https:') ? '' : "<p>Assistants on the web can't reach this address. They need one that starts with https and works away from home.</p>"}<p class="btns" style="margin-top:8px">${btn('copyaddress', '', 'Copy address', 1)}${btn('closebots', '', 'Stop')}</p></div>` : `<div class="row"><div class="grow"><b>Address for assistants</b><small><code>${esc(h.address)}</code></small><small>A new one can use it only after you choose Connect an assistant, or make it a key.</small></div>${btn('copyaddress', '', 'Copy')}</div><p class="soft" style="margin-top:10px"><a href="https://github.com/jaggster74/dimbledime/blob/main/docs/assistants.md" target="_blank" rel="noopener">How to connect one</a></p>`)
         + (h.list.length ? '<div style="margin-top:10px">' + h.list.map((b) => `<div class="row stack"><div class="grow"><b>${esc(b.name)}</b><small>${b.level === 'read' ? 'Read only' : b.free ? `Read and write, up to ${usd(b.free)} a day without your OK` : 'Read and write, with your OK'}</small><small>${b.kids.map((i) => kid(i)?.name).filter(Boolean).map(esc).join(', ') || 'No children'}</small><small>${b.site === 'this computer' ? 'A program on a computer' : b.site ? 'Connected to ' + esc(b.site) : 'Uses a key'}. Added by ${esc(b.by)} ${nice(b.day)}. ${b.used ? 'Last used ' + nice(b.used) : 'Not used yet'}.</small></div><div class="btns">${btn('editbot', b.id, 'Change')}${btn('endbot', b.id, 'Disconnect')}</div></div>`).join('') + '</div>' : '')
         + (S.kids.length ? `<p class="btns" style="margin-top:14px">${h.open ? '' : btn('openbots', '', 'Connect an assistant')}${btn('newkey', '', 'Make a key')}</p>` : '<p class="soft" style="margin-top:10px">Add your children first.</p>');
       if (S.archived.length) m += '<h2>Archived</h2><div>' + S.archived.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b><small>${u.role === 'child' ? 'Child' : 'Parent'}, username: ${esc(u.username)}</small></div>${btn('restore', u.id, 'Restore')}</div>`).join('') + '</div>';

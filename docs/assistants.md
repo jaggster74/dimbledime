@@ -4,6 +4,8 @@ You can let Claude, Grok, Gemini, ChatGPT or another assistant look at the jars,
 
 It's off until you turn it on. This page is for parents.
 
+**The address to give an assistant is your Dimbledime address with `/mcp` at the end,** such as `https://dimbledime.example.com/mcp`. You can copy it from **Settings**, under **AI assistants**. An assistant that wants the details can read [For the assistant](#for-the-assistant).
+
 ## What an assistant can do
 
 You choose one of these each time you connect one, along with which children it can see:
@@ -65,6 +67,17 @@ agy mcp add --type http -H "Authorization: Bearer YOUR-KEY" dimbledime YOUR-ADDR
 Most of these tools look for new connections only when they start, so restart the tool, or start a new session, while Dimbledime is running.
 
 Treat a key like a password. Never paste it into a chat, and make a separate one for each tool.
+
+## For the assistant
+
+You can send your assistant a link to this page. This part is for it.
+
+- **Address:** the family's Dimbledime address plus `/mcp`. It speaks the Model Context Protocol over streamable HTTP. Use that, and not the app's own `/api` addresses.
+- **Sign-in:** OAuth 2.1 with PKCE and dynamic client registration, or a key sent as `Authorization: Bearer`. Discovery starts at `/.well-known/oauth-protected-resource/mcp`. A parent approves each connection in a browser. Never ask for a parent's password or a key in a chat.
+- **Answers "not found":** nothing is connected, and no parent has chosen **Connect an assistant** in the last 15 minutes. Ask the parent to do that, then try again.
+- **Shows a Cloudflare sign-in page:** the parent hasn't [let assistants through Cloudflare](#let-assistants-through-cloudflare) yet. Don't try to get around it.
+- **Tools for reading:** `family_overview`, `money_history`.
+- **Tools for changes,** only with read and write: `record_spending`, `add_money`, `move_money`, `add_goal`, `add_chore`, `mark_chore_done`. Some wait for a parent, and the answer says so.
 
 ## Change or disconnect one
 

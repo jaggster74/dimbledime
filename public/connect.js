@@ -7,7 +7,8 @@ let typed = ''; // the password from signing in here, so it isn't asked for twic
 
 async function call(path, data) {
   let r; try { r = await fetch(path, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}); } catch { throw new Error("Can't reach Dimbledime. Reload this page."); }
-  const v = await r.json().catch(() => ({}));
+  // Anything but JSON came from something in front of the app, whatever its status says.
+  const v = await r.json().catch(() => { throw new Error("Can't reach Dimbledime. Reload this page."); });
   if (!r.ok) throw new Error(v.error || 'Something went wrong.');
   return v;
 }
