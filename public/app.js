@@ -114,19 +114,26 @@ function watch(k, fixed, from) {
 // Pieces
 const kid = (i) => S.kids.find((k) => k.id === Number(i));
 const btn = (a, id, t, go) => `<button type="button" data-a="${a}" data-id="${esc(id)}"${go ? ' class="go"' : ''}>${t}</button>`;
+const PIC = {
+  home: '<path d="M8 4h8M7 7h10M7 7c-2 1.500-3 3-3 5v6a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-6c0-2-1-3.500-3-5M8 15h8"/>', chores: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.500 12 2.500 2.500 4.500-5"/>', log: '<path d="M4 7h10m-3-3 3 3-3 3M20 17H10m3-3-3 3 3 3"/>', set: '<path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.500" cy="7" r="2.500"/><circle cx="8.500" cy="17" r="2.500"/>',
+  ask: '<path d="M6 8h12l1 12H5zM9 8a3 3 0 0 1 6 0"/>', send: '<path d="M4 12h15m-6-6 6 6-6 6"/>', move: '<path d="M5 9h13m-4-4 4 4-4 4M19 16H6m3 3-3-3 3-3"/>', dots: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.500"/>',
+};
+const pic = (i) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${PIC[i]}</svg>`;
+// A small "..." button that opens a menu of the things people need less often.
+const dots = (a, id, l) => `<button type="button" class="dots" data-a="${a}" data-id="${esc(id)}" aria-label="${esc(l)}">${pic('dots')}</button>`;
 const list = (h, none) => (h.length ? `<div>${h.join('')}</div>` : `<p class="soft">${none}</p>`);
 const gap = '<div style="height:14px"></div>';
 function jar(k, j, tap = true) {
-  const b = k.bal[j.key], n = Math.min(40, Math.ceil(Math.max(0, b) / 200)), col = `var(--${esc(j.color)})`; let c = '';
+  const b = k.bal[j.key], n = Math.min(40, Math.ceil(40 * Math.sqrt(Math.max(0, b) / 50000))), col = `var(--${esc(j.color)})`; let c = '';
   for (let i = 0; i < n; i++) { const r = Math.floor(i / 5), x = 22 + (i % 5) * 14 + (r % 2 ? 2 : -2), y = 121 - r * 11.5; c += `<circle cx="${x}" cy="${y}" r="7.6" fill="${col}" stroke="#fff" stroke-opacity=".75" stroke-width="1.6"/><path d="M${x - 3} ${y - 3}q3-3 6 0" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="1.4"/>`; }
-  const pic = `<svg viewBox="0 0 100 138" aria-hidden="true"><path d="M22 20h56q14 8 14 24v76q0 13-13 13H21q-13 0-13-13V44q0-16 14-24z" fill="#fff" fill-opacity=".42" stroke="var(--ink)" stroke-width="3"/>${c}<path d="M18 50v52" stroke="#fff" stroke-opacity=".85" stroke-width="5" stroke-linecap="round"/><rect x="17" y="5" width="66" height="16" rx="5" fill="${col}" stroke="var(--ink)" stroke-width="3"/></svg><span class="big${b < 0 ? ' neg' : ''}">${usd(b)}</span><span class="nm">${esc(j.name)}</span>`;
+  const pic = `<svg viewBox="0 0 100 138" aria-hidden="true"><path d="M22 20h56q14 8 14 24v76q0 13-13 13H21q-13 0-13-13V44q0-16 14-24z" fill="#fff" fill-opacity=".42" stroke="var(--ink)" stroke-width="3"/>${c}<path d="M14 52v40" stroke="#fff" stroke-opacity=".8" stroke-width="3" stroke-linecap="round"/><rect x="17" y="5" width="66" height="16" rx="5" fill="${col}" stroke="var(--ink)" stroke-width="3"/></svg><span class="big${b < 0 ? ' neg' : ''}">${usd(b)}</span><span class="nm">${esc(j.name)}</span>`;
   return tap ? `<button type="button" class="jar" data-a="jar" data-id="${k.id}:${esc(j.key)}">${pic}</button>` : `<div class="jar">${pic}</div>`;
 }
-const jars = (k) => `<div class="jars">${k.jars.map((j) => jar(k, j)).join('')}</div>`;
+const jars = (k, mini) => `<div class="jars${mini ? ' mini' : ''}">${k.jars.map((j) => jar(k, j)).join('')}</div>`;
 const total = (k) => Object.values(k.bal).reduce((a, b) => a + b, 0);
 const jname = (k, key) => esc(k.jars.find((j) => j.key === key)?.name);
 const who = (i) => (i === S.me.id ? 'you' : esc(S.family.find((x) => x.id === i)?.name ?? 'someone'));
-const hustles = (k) => k.jars.filter((j) => j.kind === 'hustle').map((j) => `<div class="row"><div class="grow"><b>${esc(j.name)}</b><small>${usd(j.came)} in, ${usd(j.went)} out</small></div><span class="amt">${j.came < j.went ? 'Down' : 'Made'} ${usd(Math.abs(j.came - j.went))}</span></div>`);
+const hustles = (k) => k.jars.filter((j) => j.kind === 'hustle' && (j.came || j.went)).map((j) => `<div class="row"><div class="grow"><b>${esc(j.name)}</b><small>${usd(j.came)} in, ${usd(j.went)} out</small></div><span class="amt">${j.came < j.went ? 'Down' : 'Made'} ${usd(Math.abs(j.came - j.went))}</span></div>`);
 // What a waiting request is asking for, in words.
 const wants = (a, P) => {
   const k = kid(a.child), n = P ? esc(k.name) : 'You', v = P ? 's' : '';
@@ -139,8 +146,8 @@ const dips = (a) => {
   return `<small class="neg">${after < -k.debt ? `${jname(k, 'spend')} doesn't have enough now. It has ${usd(k.bal.spend)}.` : `This takes ${jname(k, 'spend')} to ${usd(after)}.`}</small>`;
 };
 const goals = (k) => S.goals.filter((g) => g.child === k.id).map((g) => {
-  const have = Math.max(0, k.bal[g.jar]), p = Math.min(100, Math.floor(have / g.target * 100));
-  return `<div class="row"><div class="grow"><div class="top"><h3>${esc(g.name)}</h3><span class="amt">${p}%</span></div>${g.assistant ? `<small>Added by ${esc(g.assistant)}</small>` : ''}<div class="bar"><i style="width:${p}%"></i></div><small>${have >= g.target ? 'Enough saved for ' + usd(g.target) : usd(g.target - have) + ' to go of ' + usd(g.target)}${k.jars.length > 3 ? ' in ' + jname(k, g.jar) : ''}</small></div>${btn('delgoal', g.id, 'Remove')}</div>`;
+  const have = Math.max(0, k.bal[g.jar]), p = Math.min(100, Math.floor(have / g.target * 100)), j = k.jars.find((x) => x.key === g.jar), met = have >= g.target;
+  return `<div class="row"><div class="grow"><div class="top"><h3>${esc(g.name)}</h3><span class="amt${met ? ' met' : ''}">${met ? 'You did it!' : p + '%'}</span></div><div class="bar"><i style="width:${p}%;background:var(--${esc(j.color)})"></i></div><small>${met ? `Enough saved for ${usd(g.target)}` : `${usd(have)} of ${usd(g.target)}`} in ${esc(j.name)}</small>${g.assistant ? `<small>Added by ${esc(g.assistant)}</small>` : ''}</div>${dots('goalmenu', g.id, `More for ${g.name}`)}</div>`;
 });
 // One jar's own page: what went in, what went out, and the balance after each.
 let J = null;
@@ -177,8 +184,8 @@ const money = (c) => (c.pay ? usd(c.pay) : 'No pay');
 function chore(c, P, who) {
   const by = { once: '', need: 'when it\'s needed', days: 'today', week: 'by ' + upto(c.ends), month: 'by ' + upto(c.ends) }[c.more && c.every !== 'once' ? 'week' : c.every];
   const st = { todo: by || (P ? 'to do' : 'ready to do'), waiting: 'waiting for approval' + (c.assistant ? `, marked done by ${esc(c.assistant)}` : ''), late: 'not done ' + (c.every === 'days' ? 'on ' + nice(c.day) : c.every === 'month' ? 'in ' + MONTHS[+c.day.slice(5, 7) - 1] : 'the week of ' + nice(c.day)), done: (c.missed ? 'missed' : 'done') + (c.next && c.mine ? ', back ' + nice(c.next) : '') }[c.status];
-  const x = c.status === 'waiting' && P ? btn('approve', c.id, 'Approve', 1) + btn('redo', c.id, 'Not yet') : c.status === 'todo' && !P ? btn('finish', c.id, 'Done', 1) : c.status === 'todo' ? btn('miss', c.id, 'Missed') : c.status === 'late' && P ? btn('miss', c.id, 'Decide', 1) + btn('forgive', c.id, 'Let it go') : '';
-  return `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>${P && who ? esc(kid(c.child).name) + ', ' : ''}${P && who ? money(c).replace('No', 'no') : money(c)}, ${st}</small>${c.cost && c.status !== 'done' ? `<small>Costs ${usd(c.cost)} if missed</small>` : ''}${P && c.added ? `<small>Chore added by ${esc(c.added)}</small>` : ''}</div>${x ? `<div class="btns">${x}</div>` : ''}</div>`;
+  const x = c.status === 'waiting' && P ? btn('approve', c.id, 'Approve', 1) + btn('redo', c.id, 'Not yet') : c.status === 'todo' && !P ? btn('finish', c.id, 'Done', 1) : c.status === 'todo' ? dots('choremenu', c.id, `More for ${c.title}`) : c.status === 'late' && P ? btn('miss', c.id, 'Decide', 1) + btn('forgive', c.id, 'Let it go') : '';
+  return `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>${P && who ? esc(kid(c.child).name) + ', ' : ''}${P && who ? money(c).replace('No', 'no') : money(c)}${P && who && st === 'waiting for approval' ? '' : ', ' + st}</small>${c.cost && c.status !== 'done' ? `<small>Costs ${usd(c.cost)} if missed</small>` : ''}${P && c.added ? `<small>Chore added by ${esc(c.added)}</small>` : ''}</div>${x ? `<div class="btns">${x}</div>` : ''}</div>`;
 }
 const dayList = (n) => (n === 127 ? 'Every day' : n === 62 ? 'Monday to Friday' : n === 65 ? 'Weekends' : DAYS.filter((d, i) => n & (1 << i)).map((d) => d + 's').join(', '));
 // A whole chore plan, for parents.
@@ -190,24 +197,36 @@ function planRow(c) {
 const recent = (d) => new Date(S.today) - new Date(d) < 14 * 864e5;
 const replies = (g, sum) => (!recent(g.day) ? '' : sum > 0 && ['send', 'add'].includes(g.kind) && !g.thanks.some((t) => t.id === S.me.id) ? btn('thank', g.grp, 'Say thanks') : sum < 0 && g.kind === 'send' && S.family.some((x) => x.id === g.other) ? btn('again', g.grp, 'Pay again') : '');
 // Money people have asked each other for.
-function asked() {
+function asked(part) {
   const me = S.me.id, on = (q) => ['waiting', 'checking'].includes(q.status), row = (q, t, b) => `<div class="row stack"><div class="grow"><b>${esc(q.note)}</b><small>${t}</small></div>${b ? `<div class="btns">${b}</div>` : ''}</div>`;
   const mine = S.asks.filter((q) => q.payer === me && on(q)).map((q) => row(q, `${who(q.asker)} asked you for ${usd(q.amount)}${q.status === 'checking' ? '. Waiting for a parent to OK it' : q.nudged ? '. They sent a reminder' : ''}`, q.status === 'waiting' ? btn('payask', q.id, 'Pay', 1) + btn('noask', q.id, 'No thanks') : ''));
   const sent = S.asks.filter((q) => q.asker === me).map((q) => row(q, { waiting: `Waiting for ${who(q.payer)} to pay ${usd(q.amount)}`, checking: `${who(q.payer)} said yes to ${usd(q.amount)}. A parent has to OK it`, paid: `${who(q.payer)} paid ${usd(q.amount)}`, declined: `${who(q.payer)} said no to ${usd(q.amount)}` }[q.status], q.status === 'waiting' ? (q.day !== S.today && q.nudged !== S.today ? btn('nudge', q.id, 'Remind') : '') + btn('dropask', q.id, 'Cancel') : ''));
   const kids = S.asks.filter((q) => q.asker !== me && q.payer !== me && on(q)).map((q) => row(q, `${who(q.asker)} asked ${who(q.payer)} for ${usd(q.amount)}`, q.status === 'waiting' ? btn('dropask', q.id, 'Remove') : ''));
-  return (mine.length ? `<h2>Asked you for money</h2><div>${mine.join('')}</div>` : '') + (sent.length ? `<h2>You asked for</h2><div>${sent.join('')}</div>` : '') + (kids.length ? `<h2>Between the kids</h2><div>${kids.join('')}</div>` : '');
+  return part === 'mine' ? (mine.length ? `<h2>Asked you for money</h2><div>${mine.join('')}</div>` : '') : (sent.length ? `<h2>You asked for</h2><div>${sent.join('')}</div>` : '') + (kids.length ? `<h2>Between the kids</h2><div>${kids.join('')}</div>` : '');
 }
-const activity = (P) => S.log.map((g) => {
-  const sum = g.parts.reduce((a, x) => a + x.amount, 0);
-  return `<div class="row"><div class="grow"><b>${esc(g.note)}</b><small>${P ? esc(kid(g.child).name) + ', ' : ''}${nice(g.day)}</small><small>${g.parts.map((x) => esc(x.jar) + ' ' + usd(x.amount)).join(', ')}${g.undone ? ' (reversed)' : ''}</small>${g.assistant ? `<small>Through ${esc(g.assistant)}</small>` : ''}${g.thanks.length ? `<small class="ty">${g.thanks.map((t) => (t.id === S.me.id ? 'You' : esc(t.name))).join(' and ')} said thanks</small>` : ''}</div><span class="amt">${sum > 0 ? '+' : ''}${usd(sum)}</span>${P && !g.reverses && !g.undone && g.kind !== 'import move' ? btn('undo', g.grp, 'Undo') : ''}${!P && !g.undone && !g.reverses ? replies(g, sum) : ''}</div>`;
-});
+const sumOf = (g) => g.parts.reduce((a, x) => a + x.amount, 0), plus = (c) => (c > 0 ? '+' : '') + usd(c);
+// Entries under a heading for each month. Tap one for the details and, for parents, Undo.
+function activity(P) {
+  const rows = S.log.filter((g) => !only || g.child === only); let at = '', h = ''; const month = (d) => (d === S.today ? 'Today' : MONTHS[+d.slice(5, 7) - 1] + ' ' + d.slice(0, 4));
+  for (const g of rows) {
+    const sum = sumOf(g), jar = g.parts.length === 1 ? esc(g.parts[0].jar) : `${g.parts.length} jars`;
+    if (month(g.day) !== at) h += `${at ? '</div>' : ''}<h2>${at = month(g.day)}</h2><div>`;
+    h += `<div class="row"><button type="button" class="ln" data-a="entry" data-id="${esc(g.grp)}"><span class="grow"><b>${esc(g.note)}</b><small>${P && !only ? esc(kid(g.child).name) + ', ' : ''}${jar}${g.day === S.today ? '' : ', ' + nice(g.day)}${g.undone ? ' (reversed)' : ''}</small>${g.thanks.length ? `<small class="ty">${g.thanks.map((t) => (t.id === S.me.id ? 'You' : esc(t.name))).join(' and ')} said thanks</small>` : ''}</span><span class="amt${sum > 0 ? ' in' : ''}">${plus(sum)}</span></button>${!P && !g.undone && !g.reverses ? replies(g, sum) : ''}</div>`;
+  }
+  return h ? h + '</div>' : '<p class="soft" style="margin-top:20px">Nothing yet.</p>';
+}
 
+// Which child Activity shows, or 0 for everyone. Which parts of Settings are open.
+let only = 0; const unfolded = new Set();
+const fold = (id, t, body, on) => `<details class="fold" data-fold="${id}"${on || unfolded.has(id) ? ' open' : ''}><summary>${t}</summary>${body}</details>`;
+document.addEventListener('toggle', (e) => { const f = e.target.dataset?.fold; if (f) unfolded[e.target.open ? 'add' : 'delete'](f); }, true);
 // Screens
 function draw() {
   if (!S.me) { I = null; return S.setup === undefined ? null : signIn(); }
   if (I) return; // don't wipe a half-finished import
   const P = S.me.role === 'parent', k = P ? null : S.kids[0];
-  $('nav').innerHTML = [['home', 'Home'], ['chores', 'Chores'], ['log', 'Activity'], ['set', 'Settings']].map(([i, n]) => `<button data-a="tab" data-id="${i}"${i === tab ? ' aria-current="page"' : ''}>${n}</button>`).join('');
+const mine = S.asks.filter((q) => q.payer === S.me.id && q.status === 'waiting').length, todo = { home: (P ? S.requests.length + S.chores.filter((c) => c.status === 'waiting').length : 0) + mine, chores: P ? 0 : S.chores.filter((c) => c.status === 'todo' && c.every !== 'need').length };
+  $('nav').innerHTML = [['home', 'Home'], ['chores', 'Chores'], ['log', 'Activity'], ['set', 'Settings']].map(([i, n]) => `<button data-a="tab" data-id="${i}"${i === tab ? ' aria-current="page"' : ''}>${pic(i)}<span>${n}</span>${todo[i] ? `<i class="count">${todo[i]}<span class="sr"> waiting</span></i>` : ''}</button>`).join('');
   const title = { home: P ? 'Dimbledime' : esc(k.name) + "'s jars", chores: 'Chores', log: 'Activity', set: 'Settings' }[tab];
   let sub = '', m = '';
   const page = J?.v && jarPage(P);
@@ -217,13 +236,14 @@ function draw() {
     const waiting = S.chores.filter((c) => c.status === 'waiting'), w = waiting.length + S.requests.length, all = S.kids.reduce((a, x) => a + total(x), 0);
     sub = `<p>${S.kids.length ? `${all < 0 ? `The kids owe you <b>${usd(-all)}</b>` : `You owe the kids <b>${usd(all)}</b>`} in total. ${w ? w + ' waiting for you.' : 'Nothing is waiting for you.'}` : 'Add a child to open their jars.'}</p>`;
     if (S.copies.late) m += `<p class="note" style="margin-top:20px"><b>The daily copy of your records isn't working.</b> ${S.copies.last ? `The last one was made ${nice(S.copies.last)}.` : 'Dimbledime can\'t find one.'} The computer Dimbledime runs on may be out of space. Download a full backup in <b>Settings</b>, then see "Look after it" in the guides.</p>`;
-    if (w) m += '<h2>Needs your OK</h2><div>' + S.requests.map((a) => `<div class="row stack"><div class="grow"><b>${esc(a.note)}</b><small>${wants(a, 1)}</small>${dips(a)}</div><div class="btns">${btn('yes', a.id, 'Approve', 1)}${btn('part', a.id, 'Change')}${btn('no', a.id, 'Decline')}</div></div>`).join('') + waiting.map((c) => chore(c, 1)).join('') + '</div>';
-    m += asked() + '<h2>Kids</h2>' + S.kids.map((k) => `<section class="kid"><div class="top"><h3>${esc(k.name)}</h3><small>${usd(k.allowance)} on ${nice(k.next)}</small></div>${jars(k)}${k.bal.spend < 0 ? `<div style="margin-bottom:14px">${owes(k, 1)}</div>` : ''}<div class="btns">${btn('add', k.id, 'Add money', 1)}${btn('spent', k.id, 'Record spending')}${btn('move', k.id, 'Move')}${S.kids.length > 1 ? btn('transfer', k.id, 'Send to…') : ''}${btn('newjar', k.id, 'Add a jar')}</div>${hustles(k).length ? '<div class="hus">' + hustles(k).join('') + '</div>' : ''}</section>`).join('') + (S.kids.length ? '<small>One coin is up to $2. A full jar holds $80 or more. Tap a jar to see what went in and out.</small>' : btn('newkid', '', 'Add a child', 1)) + (S.kids.length ? `<p class="btns" style="margin-top:14px">${btn('askfor', '', 'Ask a child for money')}</p>` : '');
+    if (w) m += '<h2>Needs your OK</h2><div>' + S.requests.map((a) => `<div class="row stack"><div class="grow"><b>${esc(a.note)}</b><small>${wants(a, 1)}</small>${dips(a)}</div><div class="btns">${btn('yes', a.id, 'Approve', 1)}${btn('part', a.id, 'Change')}${btn('no', a.id, 'Decline')}</div></div>`).join('') + waiting.map((c) => chore(c, 1, 1)).join('') + '</div>' + (waiting.length > 1 ? `<p style="margin-top:10px">${btn('okall', '', `Approve all ${waiting.length} chores`)}</p>` : '');
+    m += asked('mine') + (S.kids.length ? '<h2>Kids</h2>' : '') + S.kids.map((k) => `<section class="kid"><div class="top"><h3>${esc(k.name)}</h3><span class="amt">${usd(total(k))}</span></div><small>Next allowance: ${usd(k.allowance)} on ${nice(k.next)}</small>${jars(k, 1)}${k.bal.spend < 0 ? `<div style="margin-bottom:14px">${owes(k, 1)}</div>` : ''}<div class="btns">${btn('add', k.id, 'Add money', 1)}${btn('spent', k.id, 'Record spending')}${dots('kidmenu', k.id, `More for ${k.name}`)}</div>${hustles(k).length ? '<div class="hus">' + hustles(k).join('') + '</div>' : ''}</section>`).join('') + (S.kids.length ? '<small>Tap a jar to see what went in and out. The more coins, the more money. A full jar holds $500 or more.</small>' : `<p style="margin-top:20px">${btn('newkid', '', 'Add a child', 1)}</p>`) + asked();
   } else if (tab === 'home') {
     sub = `<p>${usd(total(k))} altogether. Next allowance: ${usd(k.allowance)} on ${nice(k.next)}.</p>${jars(k)}`;
-    m = `<div class="btns" style="margin-top:20px">${btn('ask', k.id, 'Ask to spend', 1)}${S.family.length ? btn('send', k.id, 'Send money') + btn('askfor', '', 'Ask for money') : ''}${btn('claim', k.id, 'Add money')}${btn('move', k.id, 'Move money')}${btn('newjar', k.id, 'Add a jar')}</div>${asked()}${hustles(k).length ? '<h2>Side hustles</h2><div>' + hustles(k).join('') + '</div>' : ''}<h2>Saving for</h2>${list(goals(k), 'No goals yet.')}<p class="btns" style="margin-top:8px">${btn('goal', k.id, 'Add a goal')}</p>`;
+    const tile = (a, i, t, go) => `<button type="button" data-a="${a}" data-id="${k.id}"${go ? ' class="go"' : ''}>${pic(i)}<span>${t}</span></button>`;
+    m = `${asked('mine')}<div class="tiles">${tile('ask', 'ask', 'Ask to spend', 1)}${S.family.length ? tile('send', 'send', 'Send money') : ''}${tile('move', 'move', 'Move money')}${tile('mymenu', 'dots', 'More')}</div><div class="top"><h2>Saving for</h2>${btn('goal', k.id, 'Add a goal')}</div>${list(goals(k), 'Pick something to save for, and watch it fill up.')}${hustles(k).length ? '<h2>Side hustles</h2><div>' + hustles(k).join('') + '</div>' : ''}${asked()}`;
     if (S.requests.length) m += '<h2>Waiting for a parent</h2><div>' + S.requests.map((a) => `<div class="row"><div class="grow"><b>${esc(a.note)}</b><small>${wants(a)}</small></div>${a.assistant ? '' : btn('cancelreq', a.id, 'Cancel')}</div>`).join('') + '</div>';
-    if (S.answers.length) m += '<h2>Answers</h2><div>' + S.answers.map((a) => `<div class="row"><div class="grow"><b>${esc(a.note)}</b><small>${a.status === 'declined' ? 'Declined' : a.paid < a.amount ? `Approved ${usd(a.paid)} of ${usd(a.amount)}` : 'Approved ' + usd(a.paid)}, ${nice(a.answered)}</small>${a.reply ? `<small>“${esc(a.reply)}”</small>` : ''}</div></div>`).join('') + '</div>';
+    if (S.answers.length) m += '<h2>What your parents said</h2><div>' + S.answers.map((a) => `<div class="row"><div class="grow"><b>${esc(a.note)}</b><small>${a.status === 'declined' ? 'Declined' : a.paid < a.amount ? `Approved ${usd(a.paid)} of ${usd(a.amount)}` : 'Approved ' + usd(a.paid)}, ${nice(a.answered)}</small>${a.reply ? `<small>“${esc(a.reply)}”</small>` : ''}</div></div>`).join('') + '</div>';
     if (k.bal.spend < 0) m = owes(k) + m;
     if (earning(k)) m += `<p class="soft" style="margin-top:24px">Interest you get on the 1st of each month: ${earning(k)}.</p>`;
   } else if (tab === 'chores') {
@@ -231,32 +251,36 @@ function draw() {
     const late = S.chores.filter((c) => c.status === 'late'), now = S.chores.filter((c) => c.status !== 'late');
     if (P) {
       if (late.length) m += `<h2>Not done in time</h2><p class="soft">Nothing is charged unless you say so.</p><div>${late.map((c) => chore(c, 1, 1)).join('')}</div>`;
-      for (const x of S.kids) { const l = now.filter((c) => c.child === x.id); if (l.length) m += `<h2>${esc(x.name)}</h2><div>${l.map((c) => chore(c, 1)).join('')}</div>`; }
-      if (S.plans.length) m += `<h2>All chores</h2><div>${S.plans.map(planRow).join('')}</div>`; else m += '<p class="soft" style="margin-top:20px">No chores yet.</p>';
-      if (S.kids.length) m += `<p style="margin-top:14px">${btn('newchore', '', 'Add a chore', 1)}</p>`;
+      const ok = now.filter((c) => c.status === 'waiting');
+      if (ok.length) m = `<h2>Needs your OK</h2><div>${ok.map((c) => chore(c, 1, 1)).join('')}</div>${ok.length > 1 ? `<p style="margin-top:10px">${btn('okall', '', `Approve all ${ok.length} chores`)}</p>` : ''}` + m;
+      for (const x of S.kids) { const l = now.filter((c) => c.child === x.id && c.status !== 'waiting'); if (l.length) m += `<h2>${esc(x.name)}</h2><div>${l.map((c) => chore(c, 1)).join('')}</div>`; }
+      if (!S.plans.length) m += '<p class="soft" style="margin-top:20px">No chores yet.</p>';
+      if (S.kids.length) m += `<p style="margin-top:20px">${btn('newchore', '', 'Add a chore', 1)}</p>`;
+      if (S.plans.length) m += fold('plans', `All chores (${S.plans.length})`, `<div>${S.plans.map(planRow).join('')}</div>`);
     } else {
       m = gap + list(now.map((c) => chore(c)), 'No chores right now.');
       if (late.length) m += `<h2>Not done in time</h2><div>${late.map((c) => chore(c)).join('')}</div>`;
       if (S.coming.length) m += `<h2>Your next turns</h2><div>${S.coming.map((c) => `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>Starts ${nice(c.day)}</small></div></div>`).join('')}</div>`;
     }
   } else if (tab === 'log') {
-    sub = `<p>${P ? 'Nothing is erased. Undo adds a matching opposite entry.' : 'Everything in and out of your jars.'}</p>`;
-    m = gap + list(activity(P), 'Nothing yet.') + (S.more ? `<p style="margin-top:14px">${btn('older', '', 'Show older')}</p>` : '');
+    if (only && !kid(only)) only = 0;
+    sub = `<p>${P ? 'Tap an entry for the details, or to undo it.' : 'Everything in and out of your jars.'}</p>`;
+    m = (P && S.kids.length > 1 ? `<div class="chips" role="group" aria-label="Show">${[{ id: 0, name: 'Everyone' }, ...S.kids].map((x) => `<button type="button" data-a="only" data-id="${x.id}" aria-pressed="${x.id === only}">${esc(x.name)}</button>`).join('')}</div>` : '') + activity(P) + (S.more ? `<p style="margin-top:14px">${btn('older', '', 'Show older')}</p>` : '');
   } else {
     sub = `<p>Signed in as ${esc(S.me.name)}.</p>`;
     if (P) {
-      m = '<h2>Children</h2>' + list(S.kids.map((k) => `<div class="row"><div class="grow"><b>${esc(k.name)}</b><small>${usd(k.allowance)} ${k.monthly ? 'on the 1st of each month' : 'every ' + DAYS[k.weekday]}</small><small>${earning(k) ? 'Monthly interest: ' + earning(k) : 'No interest'}</small>${k.debt || k.debtRate ? `<small>Spend can go down to ${usd(-k.debt)}, ${k.debtRate}% monthly interest on what they owe</small>` : ''}<small>Allowance split: ${k.jars.filter((j) => j.pct).map((j) => esc(j.name) + ' ' + j.pct + '%').join(', ')}</small><small>Username: ${esc(k.username)}</small></div><div class="btns">${btn('editkid', k.id, 'Edit')}${btn('archive', k.id, 'Archive')}</div></div>`), 'No children yet.') + `<p style="margin-top:14px">${btn('newkid', '', 'Add a child', 1)}</p>`;
-      m += '<h2>Parents</h2><div>' + S.parents.map((p) => `<div class="row"><div class="grow"><b>${esc(p.name)}</b><small>Username: ${esc(p.username)}</small></div>${p.id === S.me.id ? '' : btn('archparent', p.id, 'Archive')}</div>`).join('') + `</div><p style="margin-top:14px">${btn('newparent', '', 'Add a parent')}</p>`;
+      m = '<h2>Children</h2>' + list(S.kids.map((k) => `<div class="row"><div class="grow"><b>${esc(k.name)}</b><small>${usd(k.allowance)} ${k.monthly ? 'on the 1st of each month' : 'every ' + DAYS[k.weekday]}</small><small>${earning(k) ? 'Monthly interest: ' + earning(k) : 'No interest'}</small><small>Signs in as ${esc(k.username)}</small></div><div class="btns">${btn('editkid', k.id, 'Edit')}${dots('kidset', k.id, `More for ${k.name}`)}</div></div>`), 'No children yet.') + `<p style="margin-top:14px">${btn('newkid', '', 'Add a child', 1)}</p>`;
+      m += '<h2>Parents</h2><div>' + S.parents.map((p) => `<div class="row"><div class="grow"><b>${esc(p.name)}</b><small>Signs in as ${esc(p.username)}</small></div>${p.id === S.me.id ? '' : dots('parentmenu', p.id, `More for ${p.name}`)}</div>`).join('') + `</div><p style="margin-top:14px">${btn('newparent', '', 'Add a parent')}</p>`;
       m += `<h2>Family rules</h2><div class="row"><div class="grow"><b>Children paying each other or you</b><small>${S.freeSend ? `Up to ${usd(S.freeSend)} a day each without asking. More needs your OK.` : 'Every payment needs your OK.'}</small></div>${btn('free', '', 'Change')}</div><div class="row"><div class="grow"><b>Chore turns</b><small>The next child takes over every ${DAYS[S.weekDay]}.</small></div>${btn('weekday', '', 'Change')}</div>`;
       m += `<h2>Note to the family</h2><div class="row"><div class="grow">${S.notice ? `<b>${esc(S.notice.text)}</b><small>From ${esc(S.notice.by)}. Goes away by itself after a day.</small>` : '<small>Shows at the top of everyone\'s app for a day, such as “Updating at 8 PM.”</small>'}</div>${S.notice ? btn('nonote', '', 'Remove') : btn('newnote', '', 'Write one')}</div>`;
-      m += '<h2>Import history</h2>' + (S.kids.length ? `<p>Bring in balances and history from FamZoo, or any spreadsheet saved as CSV.</p><p class="btns" style="margin-top:12px">${btn('import', '', 'Import a file')}</p>` : '<p class="soft">Add your children first.</p>') + (S.imports.length ? '<div style="margin-top:10px">' + S.imports.map((x) => `<div class="row"><div class="grow"><b>${esc(x.file)}</b><small>${x.entries} ${x.entries === 1 ? 'entry' : 'entries'}, ${nice(x.day)}${x.undone ? ' (undone)' : ''}</small></div>${x.undone ? '' : btn('unimport', x.id, 'Undo')}</div>`).join('') + '</div>' : '');
-      m += `<h2>Your records</h2><div><div class="row"><div class="grow"><b>Spreadsheet</b><small>Every entry for every child, for Excel or Google Sheets.</small></div>${btn('history', '', 'Download')}</div><div class="row"><div class="grow"><b>Full backup</b><small>Everything in the app, ready to restore. Keep it on another device.</small><small>Last downloaded: ${S.copies.saved ? nice(S.copies.saved) + ', ' + S.copies.saved.slice(0, 4) : 'never'}</small></div>${btn('backup', '', 'Download')}</div></div>`;
+      m += fold('import', 'Import history', (S.kids.length ? `<p>Bring in balances and history from FamZoo, or any spreadsheet saved as CSV.</p><p class="btns" style="margin-top:12px">${btn('import', '', 'Import a file')}</p>` : '<p class="soft">Add your children first.</p>') + (S.imports.length ? '<div style="margin-top:10px">' + S.imports.map((x) => `<div class="row"><div class="grow"><b>${esc(x.file)}</b><small>${x.entries} ${x.entries === 1 ? 'entry' : 'entries'}, ${nice(x.day)}${x.undone ? ' (undone)' : ''}</small></div>${x.undone ? '' : btn('unimport', x.id, 'Undo')}</div>`).join('') + '</div>' : ''));
+      m += fold('records', 'Downloads and backup', `<div><div class="row"><div class="grow"><b>Spreadsheet</b><small>Every entry for every child, for Excel or Google Sheets.</small></div>${btn('history', '', 'Download')}</div><div class="row"><div class="grow"><b>Full backup</b><small>Everything in the app, ready to restore. Keep it on another device.</small><small>Last downloaded: ${S.copies.saved ? nice(S.copies.saved) + ', ' + S.copies.saved.slice(0, 4) : 'never'}</small></div>${btn('backup', '', 'Download')}</div></div>`);
       const h = S.assistants;
-      m += '<h2>AI assistants</h2><p>Connect Claude, Grok, Gemini, ChatGPT or another assistant, and ask it about the jars.</p>'
+      m += fold('ai', `AI assistants${h.list.length ? ` (${h.list.length})` : ''}`, '<p>Connect Claude, Grok, Gemini, ChatGPT or another assistant, and ask it about the jars.</p>'
         + (h.open ? `<div class="note"><p><b>Ready to connect for ${h.open} more ${h.open === 1 ? 'minute' : 'minutes'}.</b> In the assistant's settings, add a custom connector and paste this address:</p><p style="margin:8px 0"><code>${esc(h.address)}</code></p>${h.address.startsWith('https:') ? '' : "<p>Assistants on the web can't reach this address. They need one that starts with https and works away from home.</p>"}<p class="btns" style="margin-top:8px">${btn('copyaddress', '', 'Copy address', 1)}${btn('closebots', '', 'Stop')}</p></div>` : `<div class="row"><div class="grow"><b>Address for assistants</b><small><code>${esc(h.address)}</code></small><small>A new one can use it only after you choose Connect an assistant, or make it a key.</small></div>${btn('copyaddress', '', 'Copy')}</div><p class="soft" style="margin-top:10px"><a href="https://github.com/jaggster74/dimbledime/blob/main/docs/assistants.md" target="_blank" rel="noopener">How to connect one</a></p>`)
         + (h.list.length ? '<div style="margin-top:10px">' + h.list.map((b) => `<div class="row stack"><div class="grow"><b>${esc(b.name)}</b><small>${b.level === 'read' ? 'Read only' : b.free ? `Read and write, up to ${usd(b.free)} a day without your OK` : 'Read and write, with your OK'}</small><small>${b.kids.map((i) => kid(i)?.name).filter(Boolean).map(esc).join(', ') || 'No children'}</small><small>${b.site === 'this computer' ? 'A program on a computer' : b.site ? 'Connected to ' + esc(b.site) : 'Uses a key'}. Added by ${esc(b.by)} ${nice(b.day)}. ${b.used ? 'Last used ' + nice(b.used) : 'Not used yet'}.</small></div><div class="btns">${btn('editbot', b.id, 'Change')}${btn('endbot', b.id, 'Disconnect')}</div></div>`).join('') + '</div>' : '')
-        + (S.kids.length ? `<p class="btns" style="margin-top:14px">${h.open ? '' : btn('openbots', '', 'Connect an assistant')}${btn('newkey', '', 'Make a key')}</p>` : '<p class="soft" style="margin-top:10px">Add your children first.</p>');
-      if (S.archived.length) m += '<h2>Archived</h2><div>' + S.archived.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b><small>${u.role === 'child' ? 'Child' : 'Parent'}, username: ${esc(u.username)}</small></div>${btn('restore', u.id, 'Restore')}</div>`).join('') + '</div>';
+        + (S.kids.length ? `<p class="btns" style="margin-top:14px">${h.open ? '' : btn('openbots', '', 'Connect an assistant')}${btn('newkey', '', 'Make a key')}</p>` : '<p class="soft" style="margin-top:10px">Add your children first.</p>'), h.open);
+      if (S.archived.length) m += fold('archived', `Archived (${S.archived.length})`, '<div>' + S.archived.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b><small>${u.role === 'child' ? 'Child' : 'Parent'}, username: ${esc(u.username)}</small></div>${btn('restore', u.id, 'Restore')}</div>`).join('') + '</div>');
     }
     else m = `<h2>Your history</h2><p>A spreadsheet of everything in and out of your jars.</p><p class="btns" style="margin-top:12px">${btn('history', '', 'Download')}</p>`;
     m += `<h2>Your account</h2><p class="btns">${btn('password', '', 'Change password')}${btn('logout', '', 'Sign out')}</p>${MINE ? `<p class="soft" style="margin-top:28px">Dimbledime version ${esc(MINE)}</p>` : ''}`;
@@ -282,9 +306,12 @@ const inp = (i, l, v = '', x = '') => `<label for="f-${i}">${l}</label><input id
 const num = 'type="number" inputmode="decimal" step="0.01" min="0"';
 const sel = (i, l, o, v) => `<label for="f-${i}">${l}</label><select id="f-${i}">${o.map(([a, t]) => `<option value="${esc(a)}"${a == v ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
 const val = (i) => $('f-' + i).value.trim(), jopt = (k, bal) => k.jars.map((j) => [j.key, j.name + (bal ? ', ' + usd(k.bal[j.key]) : '')]);
-const colors = (v) => `<label for="f-color">Color</label><select id="f-color">${COLORS.map((c) => `<option${c === v ? ' selected' : ''}>${c}</option>`).join('')}</select>`;
+const colors = (v) => `<fieldset class="hues"><legend>Color</legend>${COLORS.map((c) => `<label style="--c:var(--${c})"><input type="radio" name="hue" value="${c}" aria-label="${c}"${c === v ? ' checked' : ''}></label>`).join('')}</fieldset>`;
+const hue = () => document.querySelector('[name=hue]:checked')?.value;
 const cents = (i) => { const n = Math.round(parseFloat(val(i)) * 100); return Number.isFinite(n) ? n : -1; };
-function open(title, fields, ok, fn) { $('dt').textContent = title; $('fields').innerHTML = fields; $('ok').textContent = ok; $('err').textContent = ''; $('fields').onchange = $('fields').oninput = null; submit = fn; $('dlg').showModal(); }
+function open(title, fields, ok, fn) { $('dt').textContent = title; $('fields').innerHTML = fields; $('ok').textContent = ok; $('err').textContent = ''; $('fields').onchange = $('fields').oninput = null; submit = fn; $('ok').hidden = !fn; $('cancel').textContent = fn ? 'Cancel' : 'Close'; $('dlg').close(); $('dlg').showModal(); $('dlg').scrollTop = 0; }
+// A list of things to do. Picking one closes it. Each is [action, id, name, what it does].
+const menu = (title, items, top = '') => open(title, top + `<div class="menu">${items.filter(Boolean).map(([a, id, t, d]) => `<button type="button" class="mi" data-a="${a}" data-id="${esc(id)}"><b>${t}</b>${d ? `<small>${d}</small>` : ''}</button>`).join('')}</div>`, '', null);
 // A percentage. Blank means none, and anything that isn't a number is refused rather than read as none.
 const pc = (i) => ($('f-' + i).validity.badInput ? -1 : Number(val(i)) || 0);
 const cell = (i, l, v, x) => `<input id="f-${esc(i)}" aria-label="${esc(l)}" value="${v}" type="number" step="0.01" min="0" max="100" ${x}>`;
@@ -292,6 +319,24 @@ const secret = (i, l, auto) => inp(i, l, '', `type="password" autocomplete="${au
 
 const A = {
   tab(i) { I = null; if (J?.pushed) history.back(); J = null; tab = i; draw(); scrollTo(0, 0); },
+  only(i) { only = +i; draw(); },
+  kidmenu(i) { const k = kid(i); menu(k.name, [['move', i, 'Move money', 'Between their own jars'], S.kids.length > 1 && ['transfer', i, 'Send to a brother or sister', 'From their jars to another child'], ['askfor', i, 'Ask them for money', 'They choose whether to pay you'], ['newjar', i, 'Add a jar', 'For saving, spending or a side hustle'], ['editkid', i, 'Allowance, interest and sign-in', 'How much, how often and how it is split']]); },
+  mymenu(i) { menu('More', [S.family.length && ['askfor', '', 'Ask someone for money', 'Your family can pay you or say no'], ['claim', i, 'Tell a parent about money', 'You earned some, or need to be paid back'], ['newjar', i, 'Add a jar', 'For saving, spending or a side hustle']]); },
+  goalmenu(i) { menu(S.goals.find((g) => g.id === +i).name, [['delgoal', i, 'Remove this goal', 'The money stays in the jar']]); },
+  choremenu(i) { const c = S.chores.find((x) => x.id === +i); menu(c.title, [['miss', i, 'Mark as missed', 'You choose whether it costs anything'], S.plans.some((p) => p.id === c.chore) && ['editchore', c.chore, 'Edit this chore', 'Pay, days and whose turn it is']]); },
+  kidset(i) { const k = kid(i); menu(k.name, [['archive', i, 'Archive', 'Stops their allowance and signs them out. You can undo it.']]); },
+  parentmenu(i) { menu(S.parents.find((p) => p.id === +i).name, [['archparent', i, 'Archive', 'Signs them out. You can undo it.']]); },
+  entry(g) {
+    const e = S.log.find((x) => x.grp === g), P = S.me.role === 'parent', sum = sumOf(e);
+    menu(e.note, [P && !e.reverses && !e.undone && e.kind !== 'import move' && ['undo', g, 'Undo this', 'Adds a matching opposite entry. Nothing is erased.']], `<p class="sumup amt">${plus(sum)}</p><p class="mid soft">${P ? esc(kid(e.child).name) + ', ' : ''}${nice(e.day)}, ${e.day.slice(0, 4)}${e.undone ? ' (reversed)' : ''}</p>${e.parts.map((x) => `<div class="row"><span class="grow">${esc(x.jar)}</span><span class="amt">${plus(x.amount)}</span></div>`).join('')}${e.assistant ? `<p class="soft" style="margin-top:8px">Through ${esc(e.assistant)}</p>` : ''}`);
+  },
+  okall() {
+    const l = S.chores.filter((c) => c.status === 'waiting').map((c) => ({ id: c.id, seen: c.seen, c }));
+    open('Approve all these?', `<div>${l.map(({ c }) => `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>${esc(kid(c.child).name)}</small></div><span class="amt">${money(c)}</span></div>`).join('')}</div><p class="soft" style="margin-top:10px">${usd(l.reduce((a, { c }) => a + c.pay, 0))} in all.</p>`, 'Approve all', async () => {
+      let n = 0; try { for (const { id, seen } of l) { await call('/api/act', { action: 'approveChore', args: { id, seen } }); n++; } } catch (x) { await load(); throw new Error(`${n} of ${l.length} approved. ${x.message}`); }
+      await load(); say(`${n} chores paid`);
+    });
+  },
   async older() { limit += 200; await load(); },
   add(id) { const [i, key] = String(id).split(':'), k = kid(i); open('Add money for ' + k.name, inp('amt', 'Amount', '', num) + sel('jar', 'Put it in', [['split', 'All jars, using the split'], ...jopt(k)], key) + inp('note', 'What is it for?', 'Gift'), 'Add money', () => act('add', { child: +i, amount: cents('amt'), jar: val('jar'), note: val('note') }, 'Money added')); },
   spent(id) { const [i, key] = String(id).split(':'), k = kid(i); open('Record spending for ' + k.name, inp('amt', 'Amount', '', num) + sel('jar', 'Take it from', jopt(k, 1), key) + inp('note', 'What was it?'), 'Record', () => act('spend', { child: +i, amount: cents('amt'), jar: val('jar'), note: val('note') }, 'Spending recorded')); watch(k); },
@@ -300,9 +345,9 @@ const A = {
   send(i, p = {}) { const k = kid(i); open('Send money', inp('amt', 'How much?', p.amt ?? '', num) + sel('to', 'To', S.family.map((x) => [x.id, x.name]), p.to) + sel('jar', 'From', jopt(k, 1)) + inp('note', 'What is it for?', p.note) + `<p class="soft" style="margin-top:10px">${S.freeSend ? `Up to ${usd(S.freeSend)} a day goes right away. A parent has to OK more.` : 'A parent has to OK it first.'}</p>`, 'Send', () => act('send', { amount: cents('amt'), to: +val('to'), jar: val('jar'), note: val('note') }, (v) => (v.waiting ? 'Waiting for a parent to OK it' : 'Money sent'))); watch(k); },
   again(g) { const x = S.log.find((y) => y.grp === g), to = S.family.find((y) => y.id === x.other); A.send(S.me.id, { amt: (-x.parts[0].amount / 100).toFixed(2), to: to.id, note: x.note.slice(`To ${to.name}: `.length) }); },
   thank: (g) => act('thank', { grp: g }, 'Thanks sent'),
-  askfor() {
+  askfor(one) {
     const P = S.me.role === 'parent', who = S.family.filter((x) => !P || x.role === 'child');
-    open('Ask for money', `<fieldset><legend>Who are you asking?</legend>${who.map((x) => `<label class="tick"><input type="checkbox" name="who" value="${x.id}"${who.length === 1 ? ' checked' : ''}> ${esc(x.name)}</label>`).join('')}</fieldset>` + inp('amt', 'How much?', '', num) + sel('how', 'If you pick more than one', [['', 'Each person pays this much'], ['in', 'Split it between them and me'], ['out', 'Split it between them']]) + inp('note', 'What is it for?'), 'Ask', () => act('askFor', { people: [...document.querySelectorAll('[name=who]:checked')].map((x) => +x.value), amount: cents('amt'), split: !!val('how'), includeMe: val('how') === 'in', note: val('note') }, 'Asked'));
+    open('Ask for money', `<fieldset><legend>Who are you asking?</legend>${who.map((x) => `<label class="tick"><input type="checkbox" name="who" value="${x.id}"${who.length === 1 || x.id === +one ? ' checked' : ''}> ${esc(x.name)}</label>`).join('')}</fieldset>` + inp('amt', 'How much?', '', num) + sel('how', 'If you pick more than one', [['', 'Each person pays this much'], ['in', 'Split it between them and me'], ['out', 'Split it between them']]) + inp('note', 'What is it for?'), 'Ask', () => act('askFor', { people: [...document.querySelectorAll('[name=who]:checked')].map((x) => +x.value), amount: cents('amt'), split: !!val('how'), includeMe: val('how') === 'in', note: val('note') }, 'Asked'));
   },
   payask(i) {
     const q = S.asks.find((x) => x.id === +i), P = S.me.role === 'parent';
@@ -327,7 +372,7 @@ const A = {
   newnote() { open('Note to the family', inp('note', 'Note', '', 'maxlength="140"'), 'Post', () => act('setNotice', { text: $('f-note').value }, 'Posted')); },
   nonote: () => act('clearNotice', {}, 'Removed'),
   free() { open('Paying without asking', '<p>How much can each child send in a day, to a brother, sister or parent, without your OK? Use 0 to approve every payment.</p>' + inp('amt', 'Amount a day', (S.freeSend / 100).toFixed(2), num), 'Save', () => act('setFreeSend', { amount: cents('amt') }, 'Saved')); },
-  newjar(i) { open('Add a jar', inp('name', 'Name', '', 'maxlength="24" autocomplete="off"') + sel('kind', 'What is it for?', [['save', 'Saving for something'], ['spend', 'Spending on something'], ['hustle', 'A side hustle']]) + colors(COLORS.find((c) => !kid(i).jars.some((j) => j.color === c)) ?? 'green') + `<p class="soft" style="margin-top:10px">${S.me.role === 'parent' ? `A savings jar starts with the same interest as ${jname(kid(i), 'save')}, and the others with none. To change it, open the jar and choose Rename or change.` : 'Savings jars earn interest if you get any.'} Side-hustle jars show what came in, what went out and what was made.</p>`, 'Add jar', () => act('addJar', { child: +i, name: val('name'), kind: val('kind'), color: val('color') }, 'Jar added')); },
+  newjar(i) { open('Add a jar', inp('name', 'Name', '', 'maxlength="24" autocomplete="off"') + sel('kind', 'What is it for?', [['save', 'Saving for something'], ['spend', 'Spending on something'], ['hustle', 'A side hustle']]) + colors(COLORS.find((c) => !kid(i).jars.some((j) => j.color === c)) ?? 'green') + `<p class="soft" style="margin-top:10px">${S.me.role === 'parent' ? `A savings jar starts with the same interest as ${jname(kid(i), 'save')}, and the others with none. To change it, open the jar and choose Rename or change.` : 'Savings jars earn interest if you get any.'} Side-hustle jars show what came in, what went out and what was made.</p>`, 'Add jar', () => act('addJar', { child: +i, name: val('name'), kind: val('kind'), color: hue() }, 'Jar added')); },
   async jar(i) {
     const [c, key] = i.split(':'), v = J = { c: +c, key, show: 'all', limit: 60, y: scrollY };
     try { await fetchJar(); } catch (e) { J = null; throw e; }
@@ -341,7 +386,7 @@ const A = {
   editjar(i) {
     const [c, key] = i.split(':'), k = kid(c), j = k.jars.find((x) => x.key === key);
     const P = S.me.role === 'parent';
-    open(`Change ${j.name}`, inp('name', 'Name', j.name, 'maxlength="24" autocomplete="off"') + colors(j.color) + (P ? inp('rate', 'Monthly interest, % (0 for none)', j.rate, num) : '') + (FIRST.includes(key) ? '' : `<p style="margin-top:14px">${btn('closejar', i, 'Close this jar')}</p>`), 'Save', () => act('editJar', { child: +c, jar: key, seen: seenJar(j), name: val('name'), color: val('color'), ...(P && pc('rate') !== j.rate && { rate: pc('rate') }) }, 'Saved'));
+    open(`Change ${j.name}`, inp('name', 'Name', j.name, 'maxlength="24" autocomplete="off"') + colors(j.color) + (P ? inp('rate', 'Monthly interest, % (0 for none)', j.rate, num) : '') + (FIRST.includes(key) ? '' : `<p style="margin-top:14px">${btn('closejar', i, 'Close this jar')}</p>`), 'Save', () => act('editJar', { child: +c, jar: key, seen: seenJar(j), name: val('name'), color: hue(), ...(P && pc('rate') !== j.rate && { rate: pc('rate') }) }, 'Saved'));
   },
   closejar(i) { const [c, key] = i.split(':'), j = kid(c).jars.find((x) => x.key === key); $('dlg').close(); open(`Close ${j.name}?`, '<p>Its history is kept. The jar has to be empty first, so move any money out and remove its goals.</p>', 'Close jar', () => act('closeJar', { child: +c, jar: key, seen: seenJar(j) }, 'Jar closed')); },
   finish: (i) => act('finishChore', chosen(i), 'Nice work. Waiting for a parent.'),
@@ -512,6 +557,7 @@ async function runImport(dry) {
 }
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-a]'); if (!t) return;
+  if (t.classList.contains('mi')) $('dlg').close();
   t.disabled = true;
   try { await A[t.dataset.a](t.dataset.id); } catch (x) { say(x.message); load(); }
   t.disabled = false;
