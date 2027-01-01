@@ -19,10 +19,13 @@ function unreachable(banner, data) {
   // An answer can get lost after something was saved, so don't promise either way.
   throw new Error(data ? "Dimbledime can't be reached right now, so this may not have been saved. Cancel, and check when it's back." : "Dimbledime can't be reached right now.");
 }
+// Work that outlives the person who started it stops here, so it can't show, save or go on as the next one.
+// Signing in and asking who is signed in are for whoever comes next, so they're left alone.
+const still = (mine, path) => { if (mine !== people && !/^\/api\/(state|login|setup|logout)\b/.test(path)) throw new Error('Someone else is signed in now.'); };
 async function call(path, data, file) {
-  let r;
+  let r; const mine = people, me = S?.me?.id;
   // The app never redirects these. Following one could bring back a marked answer to a different question.
-  try { r = await fetch(path, { redirect: 'error', ...(data && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) }); }
+  try { r = await fetch(path, { redirect: 'error', headers: { ...(data && { 'Content-Type': 'application/json' }), ...(me && { 'X-Dimbledime-User': me }) }, ...(data && { method: 'POST', body: JSON.stringify(data) }) }); }
   catch {
     if (await proxySignIn()) {
       // Only a page load can show the proxy's sign-in page. Wait if a form is open, so nothing typed is lost.
@@ -39,10 +42,11 @@ async function call(path, data, file) {
   // The app marks everything it sends. Anything else came from something in front of it, whatever it looks like.
   const name = /^attachment; filename="([^"]+)"/.exec(r.headers.get('content-disposition') ?? '')?.[1]; // only on a download
   if (!r.headers.has('x-dimbledime') || (r.ok && !!name !== !!file)) unreachable(isDown(r) ? DOWN : LOST, data);
-  if (r.ok && file && name) return $('off').hidden = true, { name, blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
+  if (r.ok && file && name) { const blob = await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }); still(mine, path); $('off').hidden = true; return { name, blob }; }
   const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
+  still(mine, path);
   $('off').hidden = true;
-  if (r.status === 401 && S?.me) { gone(); setTimeout(load); }
+  if ((r.status === 401 || r.status === 412) && S?.me) { gone(); setTimeout(load); }
   if (!r.ok || v.error) throw Object.assign(new Error(v.error || 'Something went wrong.'), { status: r.status });
   return v;
 }
@@ -70,7 +74,7 @@ const typing = () => [...document.querySelectorAll('#gate input')].some((i) => i
 let people = 0;
 function forget() {
   people++; J = I = submit = null; only = 0; limit = 60; tab = 'home'; unfolded.clear();
-  $('dlg').close(); $('dt').textContent = $('err').textContent = $('toast').textContent = ''; $('fields').innerHTML = $('main').innerHTML = $('nav').innerHTML = ''; $('hero').innerHTML = '<h1>Dimbledime</h1>';
+  $('dlg').close(); $('ok').disabled = false; $('dt').textContent = $('err').textContent = $('toast').textContent = ''; $('fields').innerHTML = $('main').innerHTML = $('nav').innerHTML = ''; $('hero').innerHTML = '<h1>Dimbledime</h1>';
 }
 let turn = 0;
 // The account is changing. Blank the page at once, and keep it blank until the server says who is signed in.
@@ -80,14 +84,15 @@ function gone() { turn++; S = null; live?.close(); live = null; forget(); }
 const tabs = new BroadcastChannel('dimbledime');
 tabs.onmessage = () => { gone(); load(); };
 async function load() {
-  const mine = ++turn;
-  let v; try { v = await call('/api/state?limit=' + limit); } catch { return; }
-  if (mine !== turn) return;
+  const mine = ++turn, same = people; // true in the end if the same person is still here
+  let v; try { v = await call('/api/state?limit=' + limit); } catch { return same === people; }
+  if (mine !== turn) return same === people;
   const was = S?.me?.id; S = v;
   if (S.me?.id !== was) forget();
-  if (J) { try { await fetchJar(); } catch { J = null; } if (mine !== turn) return; }
+  if (J) { try { await fetchJar(); } catch { J = null; } if (mine !== turn) return same === people; }
   if (S.me) listen(); else { live?.close(); live = null; }
   draw(); newer();
+  return same === people;
 }
 // The server was updated while this page was open. Load the new one, unless something is half finished.
 const MINE = document.querySelector('meta[name=app-version]')?.content;
@@ -107,7 +112,7 @@ function listen() {
 }
 // A chore's turn as it is on the screen now.
 const chosen = (i) => { const c = S.chores.find((x) => x.id === +i); return { id: +i, seen: c?.seen }; };
-const act = async (action, args, msg) => { let v; try { v = await call('/api/act', { action, args }); } catch (e) { if (e.status === 409 || e.status === 404) await load(); throw e; } await load(); if (msg) say(typeof msg === 'function' ? msg(v) : msg); };
+const act = async (action, args, msg) => { let v; try { v = await call('/api/act', { action, args }); } catch (e) { if (e.status === 409 || e.status === 404) await load(); throw e; } if (await load() && msg) say(typeof msg === 'function' ? msg(v) : msg); };
 function say(m) { $('toast').textContent = m; clearTimeout(toastT); toastT = setTimeout(() => { $('toast').textContent = ''; }, 3500); }
 
 // In an open form, says when a payment would take Spend below zero.
@@ -308,7 +313,7 @@ function signIn() {
   $('gate').onsubmit = async (e) => {
     e.preventDefault(); const b = e.target.querySelector('button'); b.disabled = true;
     try { await call(first ? '/api/setup' : '/api/login', { ...(first && { code: val('code'), name: val('name') }), username: val('username'), password: $('f-password').value }); tabs.postMessage(0); await load(); }
-    catch (x) { $('gateerr').textContent = x.message; }
+    catch (x) { if ($('gateerr')) $('gateerr').textContent = x.message; }
     b.disabled = false;
   };
 }
@@ -347,7 +352,7 @@ const A = {
     const l = S.chores.filter((c) => c.status === 'waiting').map((c) => ({ id: c.id, seen: c.seen, c }));
     open('Approve all these?', `<div>${l.map(({ c }) => `<div class="row"><div class="grow"><b>${esc(c.title)}</b><small>${esc(kid(c.child).name)}</small></div><span class="amt">${money(c)}</span></div>`).join('')}</div><p class="soft" style="margin-top:10px">${usd(l.reduce((a, { c }) => a + c.pay, 0))} in all.</p>`, 'Approve all', async () => {
       let n = 0; try { for (const { id, seen } of l) { await call('/api/act', { action: 'approveChore', args: { id, seen } }); n++; } } catch (x) { await load(); throw new Error(`${n} of ${l.length} approved. ${x.message}`); }
-      await load(); say(`${n} chores paid`);
+      if (await load()) say(`${n} chores paid`);
     });
   },
   async older() { limit += 200; await load(); },
@@ -457,8 +462,8 @@ const A = {
   async openbots() { await call('/api/assistants/open', {}); await load(); },
   async closebots() { await call('/api/assistants/close', {}); await load(); },
   async copyaddress() { await copy(S.assistants.address); },
-  editbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Change ${b.name}`, choices(S.kids, b) + secret('cur', 'Your password', 'current-password'), 'Save', async () => { await call('/api/assistants/change', { id: +i, ...picked(), password: $('f-cur').value }); await load(); say('Saved'); }); watchChoices(); },
-  endbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Disconnect ${b.name}?`, '<p>It stops working right away, and anything it asked for that is still waiting is dropped. Chores it marked done still wait for you. What it already did stays in the history, and what it saw may stay in that company\'s chat history.</p>', 'Disconnect', async () => { await call('/api/assistants/end', { id: +i }); await load(); say('Disconnected'); }); },
+  editbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Change ${b.name}`, choices(S.kids, b) + secret('cur', 'Your password', 'current-password'), 'Save', async () => { await call('/api/assistants/change', { id: +i, ...picked(), password: $('f-cur').value }); if (await load()) say('Saved'); }); watchChoices(); },
+  endbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Disconnect ${b.name}?`, '<p>It stops working right away, and anything it asked for that is still waiting is dropped. Chores it marked done still wait for you. What it already did stays in the history, and what it saw may stay in that company\'s chat history.</p>', 'Disconnect', async () => { await call('/api/assistants/end', { id: +i }); if (await load()) say('Disconnected'); }); },
   newkey() {
     open('Make a key', '<p>For tools that ask for a key, such as Claude Code, Grok Build or Antigravity. Anyone who has the key can use it, so treat it like a password.</p>' + choices(S.kids) + secret('cur', 'Your password', 'current-password'), 'Make key', async () => {
       const me = S.me.id, { key } = await call('/api/assistants/key', { ...picked(), password: $('f-cur').value }); await load();
@@ -566,7 +571,7 @@ async function runImport(dry) {
       I.sent = accounts; I.rows = rows;
     }
     const v = await call('/api/import', { file: I.file, accounts: I.sent, rows: I.rows, dry }); if (I !== mine) return;
-    if (dry) { I.result = v; I.step = 'check'; importer(); } else { I = null; tab = 'home'; await load(); say(`${plural(v.added)} imported`); }
+    if (dry) { I.result = v; I.step = 'check'; importer(); } else { I = null; tab = 'home'; if (await load()) say(`${plural(v.added)} imported`); }
     scrollTo(0, 0);
   } catch (x) { if (I !== mine) return; if ($('ierr')) $('ierr').textContent = x.message; else say(x.message); }
 }
@@ -582,7 +587,7 @@ $('form').onsubmit = async (e) => {
   e.preventDefault(); if ($('ok').disabled) return;
   $('ok').disabled = true; $('err').textContent = ''; const mine = people;
   try { await submit(); if (mine === people) $('dlg').close(); } catch (x) { if (mine === people) $('err').textContent = x.message; }
-  $('ok').disabled = false;
+  if (mine === people) $('ok').disabled = false;
 };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 setInterval(() => { if (!document.hidden && (!$('off').hidden || !S || (S.me && live?.readyState === 2))) load(); }, 5000);
