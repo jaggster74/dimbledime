@@ -38,6 +38,7 @@ async function call(path, data, file) {
   // The app itself always answers in JSON, apart from downloads, which are never a web page. Anything else came from
   // something in front of it, even with a status that says all is well.
   const type = r.headers.get('content-type') ?? '';
+  if (isDown(r) && r.status !== 503) unreachable(DOWN, data); // never the app's own, even in JSON
   if (!/json/.test(type) && !(file && r.ok && !/html/.test(type))) unreachable(isDown(r) ? DOWN : LOST, data);
   if (file && r.ok) return $('off').hidden = true, { name: /filename="([^"]+)"/.exec(r.headers.get('content-disposition'))?.[1] ?? 'dimbledime', blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
   const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
