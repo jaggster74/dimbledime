@@ -856,7 +856,7 @@ test('file addresses change with their contents, and every address works', async
   assert.ok(page.includes(`name="app-version" content="${version}"`));
   assert.deepEqual(refs(page).map((r) => r.split('?')[0]).sort(), ['/app.js', '/favicon-48.png', '/icon-192.png', '/manifest.webmanifest', '/style.css']);
   const app = (await get(refs(page).find((r) => r.startsWith('/app.js')))).text, manifest = (await get(refs(page).find((r) => r.startsWith('/manifest')))).text;
-  assert.deepEqual(refs(app).map((r) => r.split('?')[0]), ['/choices.js', '/import.js']); assert.ok(app.includes("register('/sw.js')"), 'the service worker keeps one address');
+  assert.deepEqual(refs(app).map((r) => r.split('?')[0]), ['/choices.js', '/news.js', '/import.js']); assert.ok(app.includes("register('/sw.js')"), 'the service worker keeps one address');
   assert.equal(JSON.parse(manifest).icons.length, 3); assert.equal(refs(manifest).length, 3);
   for (const r of [...refs(page), ...refs(app), ...refs(manifest), '/sw.js', '/app.js']) assert.equal((await get(r)).status, 200, r);
   assert.ok(!`${page}${app}`.includes('content="__VERSION__"'));
@@ -2100,4 +2100,11 @@ test('work one person started is never done or answered as the next', async () =
   reply = () => { p.next(3); return new Response('date,note', { headers: { 'x-dimbledime': '1', 'content-disposition': 'attachment; filename="a.csv"' } }); }; await assert.rejects(p.call('/api/history', undefined, true)); // not saved
   reply = ok; sent.length = 0; await p.act('add', {}, 'Money added'); assert.deepEqual([sent, said], [[['/api/act', 3]], ['Money added']]);
   reply = () => new Response('{"error":"Someone else"}', { status: 412, headers: { 'x-dimbledime': '1' } }); const was = p.people(); await assert.rejects(p.call('/api/act', {})); assert.equal(p.people(), was + 1); // the server noticed first
+});
+
+test("What's new covers every version, newest first", async () => {
+  const { NEWS } = await import('../public/news.js'), read = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8'), log = [...read('CHANGELOG.md').matchAll(/^## (\S+) \((\d{4}-\d\d-\d\d)\)/gm)].map((m) => [m[1], m[2]]);
+  assert.equal(NEWS[0].v, JSON.parse(read('package.json')).version); assert.equal(log[0][0], NEWS[0].v); // a new version can't ship without its line
+  assert.deepEqual(NEWS.map((n) => [n.v, n.day]), log); // the same releases in the same order, with none missing or repeated
+  for (const n of NEWS) { assert.ok(n.title && n.title.length <= 30, n.v); const is = [...(n.all ?? []), ...(n.parents ?? [])]; assert.ok(is.length && is.every((t) => t.length <= 100), n.v); }
 });

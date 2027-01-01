@@ -21,7 +21,7 @@ Two things won't change: Dimbledime never holds or moves real money, and it has 
 1. You need Node 22.13 or later. There are no packages to install, and new ones need a very good reason.
 2. Run `git config core.hooksPath .githooks` once. It blocks `.env` files, databases, private keys and private network addresses. It can't spot names, passwords or tokens, so list your own words in a file called `.private-words`, and read your changes before you commit them.
 3. Keep each change small, and add a test. Run `npm test`.
-4. Describe the change in plain words in `CHANGELOG.md`.
+4. Describe the change in plain words in `CHANGELOG.md`. If people will notice it, add a short line to `public/news.js` too.
 5. If people will notice it, update the [family guide](docs/family-guide.md) too. Write for someone who has never run a server.
 
 The rules about money are in `src/bank.js`. [How it works](docs/project.md) explains the main decisions. In particular, ledger entries are never edited or deleted, and nothing takes money from a child unless the child or a parent chooses it, apart from interest a parent has turned on.

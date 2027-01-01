@@ -17,7 +17,7 @@ Families should be able to run an allowance app for free, without handing their 
 | `src/export.js` | The spreadsheet and backup downloads |
 | `src/assistants.js` | AI assistants: connecting them, and what they may do |
 | `src/reset-password.js` | Command-line password reset |
-| `public/` | What the browser shows. `import.js` reads history files. |
+| `public/` | What the browser shows. `import.js` reads history files, and `news.js` is the **What's new** list. |
 | `test/bank.test.js` | Automated tests |
 | `demo/` | The public demo: the app's own files and rules, with a made-up family |
 | `.github/workflows/` | Tests, the ready-made image for each release, and the demo |

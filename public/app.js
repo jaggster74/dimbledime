@@ -1,4 +1,5 @@
 import { choices, watchChoices, chosen as picked } from './choices.js';
+import { NEWS } from './news.js';
 import { parseCsv, readTable, readEntries, suggest } from './import.js';
 const $ = (i) => document.getElementById(i);
 const FIRST = ['spend', 'save', 'give'], COLORS = ['orange', 'blue', 'pink', 'green', 'purple', 'teal', 'gold', 'red'];
@@ -236,6 +237,10 @@ function activity(P) {
 let only = 0; const unfolded = new Set();
 const fold = (id, t, body, on) => `<details class="fold" data-fold="${id}"${on || unfolded.has(id) ? ' open' : ''}><summary>${t}</summary>${body}</details>`;
 document.addEventListener('toggle', (e) => { const f = e.target.dataset?.fold; if (f) unfolded[e.target.open ? 'add' : 'delete'](f); }, true);
+// What changed in each version, newest first. Children see only what is for them.
+const news = (P) => NEWS.map((n) => ({ ...n, is: [...(n.all ?? []), ...(P && n.parents ? n.parents : [])] })).filter((n) => n.is.length)
+  .map((n) => fold('v' + n.v, `<span>${esc(n.title)}<small>Version ${n.v}, ${nice(n.day).replace(/^\w+, /, '')}, ${n.day.slice(0, 4)}${n.v === MINE ? '. You have this one.' : ''}</small></span>`, `<ul>${n.is.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`)).join('')
+  + (P ? '<p class="soft" style="margin-top:12px"><a href="https://github.com/jaggster74/dimbledime/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Every change, in detail</a></p>' : '');
 // Screens
 function draw() {
   if (!S) return;
@@ -300,7 +305,7 @@ const mine = S.asks.filter((q) => q.payer === S.me.id && q.status === 'waiting')
       if (S.archived.length) m += fold('archived', `Archived (${S.archived.length})`, '<div>' + S.archived.map((u) => `<div class="row"><div class="grow"><b>${esc(u.name)}</b><small>${u.role === 'child' ? 'Child' : 'Parent'}, username: ${esc(u.username)}</small></div>${btn('restore', u.id, 'Restore')}</div>`).join('') + '</div>');
     }
     else m = `<h2>Your history</h2><p>A spreadsheet of everything in and out of your jars.</p><p class="btns" style="margin-top:12px">${btn('history', '', 'Download')}</p>`;
-    m += `<h2>Your account</h2><p class="btns">${btn('password', '', 'Change password')}${btn('logout', '', 'Sign out')}</p>${MINE ? `<p class="soft" style="margin-top:28px">Dimbledime version ${esc(MINE)}</p>` : ''}`;
+    m += fold('news', "What's new", `<div class="news">${news(P)}</div>`) + `<h2>Your account</h2><p class="btns">${btn('password', '', 'Change password')}${btn('logout', '', 'Sign out')}</p>${MINE ? `<p class="soft" style="margin-top:28px">Dimbledime version ${esc(MINE)}</p>` : ''}`;
   }
   if (S.notice && tab !== 'set') m = `<p class="note" style="margin-top:20px"><b>${esc(S.notice.by)}:</b> ${esc(S.notice.text)}</p>` + m;
   $('hero').innerHTML = `<h1>${title}</h1>${sub}`; $('main').innerHTML = m;
