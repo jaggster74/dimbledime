@@ -1684,9 +1684,9 @@ test('an assistant signs in the way the standard says, once per code, and only w
 test('Grok Bot and Cursor can sign in with each address they list', async () => {
   const f = await family(), all = ['cursor://anysphere.cursor-mcp/oauth/callback', 'https://www.cursor.com/agents/mcp/oauth/callback', 'http://localhost:8787/callback']; await f.mom.call('/api/assistants/open', {});
   const r = await register(f, { redirect_uris: all, client_name: 'Cursor' }); assert.equal(r.status, 201, r.error); assert.deepEqual(r.redirect_uris, all);
-  for (const [uri, known, site] of [[all[0], 'Grok Bot or Cursor', 'the Cursor app'], [all[1], 'Grok Bot or Cursor', 'www.cursor.com'], [all[2], null, 'this computer']]) {
+  for (const [uri, known, site] of [[all[0], null, 'the Cursor app'], [all[1], 'Grok Bot or Cursor', 'www.cursor.com'], [all[2], null, 'this computer']]) {
     const p = pkce(), asked = { client_id: r.client_id, redirect_uri: uri, response_type: 'code', code_challenge: p.c, code_challenge_method: 'S256', state: 'xyz', resource: f.base + '/mcp' };
-    const x = await f.mom.call('/api/assistants/ask?' + new URLSearchParams(asked)); assert.deepEqual([x.known, x.site], [known, site]);
+    const x = await f.mom.call('/api/assistants/ask?' + new URLSearchParams(asked)); assert.deepEqual([x.known, x.site, x.app], [known, site, uri === all[0]]);
     const y = await f.mom.call('/api/assistants/approve', { asked, name: 'Grok Bot', level: 'read', kids: [f.m], password: PW }); assert.ok(y.to.startsWith(uri + '?code='), y.to);
     const t = await tokens(f, { grant_type: 'authorization_code', code: new URL(y.to).searchParams.get('code'), code_verifier: p.v, client_id: r.client_id, redirect_uri: uri }); assert.equal((await tool(f, t.access_token, 'family_overview')).error, null);
   }
@@ -1985,7 +1985,7 @@ test('each jar has its own interest, and only a parent sets it', async () => {
   // A new savings jar starts with what Save earns. The rest start with none.
   for (const [who, name, kind] of [[f.maya, 'Camp', 'save'], [f.mom, 'Clothes', 'spend'], [f.maya, 'Mowing', 'hustle']]) assert.equal((await who.act('addJar', { child: f.m, name, kind, color: 'green' })).status, 200);
   assert.deepEqual(await rates(f.maya), { Spend: 0, Save: 2, Give: 0, Camp: 2, Clothes: 0, Mowing: 0 });
-  const key = Object.fromEntries((await S()).jars.map((j) => [j.name, j.key])), jar = (who, name, rate) => who.act('editJar', { child: f.m, jar: key[name], name, color: 'green', rate });
+  const key = Object.fromEntries((await S()).jars.map((j) => [j.name, j.key])), jar = async (who, name, rate) => who.act('editJar', { child: f.m, jar: key[name], name, color: 'green', rate, seen: { name, color: (await S()).jars.find((j) => j.name === name).color, rate: (await rates())[name] } });
   // Children can't set it, whatever they send, and nothing else about the jar changes when they try.
   assert.equal((await jar(f.maya, 'Camp', 50)).status, 403); assert.equal((await f.maya.act('addJar', { child: f.m, name: 'Rich', kind: 'save', color: 'green', rate: 100 })).status, 403); assert.equal((await f.maya.act('editChild', { child: f.m, rates: { save: 100 } })).status, 403);
   assert.equal((await f.maya.act('editJar', { child: f.m, jar: key.Camp, name: 'Camp', color: 'blue' })).status, 200); assert.equal((await rates()).Camp, 2);
@@ -1995,6 +1995,12 @@ test('each jar has its own interest, and only a parent sets it', async () => {
   assert.equal(await edit({}), 200); assert.equal(await edit({ rates: { save: 5, spend: 0.5 } }), 200); assert.equal((await jar(f.mom, 'Camp', 1)).status, 200); assert.equal((await jar(f.mom, 'Mowing', 10)).status, 200);
   assert.deepEqual(await rates(), { Spend: 0.5, Save: 5, Give: 0, Camp: 1, Clothes: 0, Mowing: 10 });
   const old = await S(); await jar(f.mom, 'Camp', 1.5); assert.equal((await f.mom.act('editChild', { child: f.m, seen: old.seen, name: 'Maya', allowance: 0, weekday: 6, monthly: false, split: old.split, rates: { [key.Camp]: 1 } })).status, 409); // another parent changed it
+  // The jar's own form can't undo another parent's change either, or leave out what it started from.
+  const form = { child: f.m, jar: key.Camp, name: 'Camp', color: 'green' }, seen = { name: 'Camp', color: 'green', rate: 1.5 };
+  assert.equal((await f.mom.act('editJar', { ...form, rate: 5, seen })).status, 200); assert.equal((await f.mom.act('editJar', { ...form, rate: 3, seen })).status, 409); assert.equal((await f.mom.act('editJar', { ...form, name: 'Trip', seen })).status, 409); assert.equal((await f.mom.act('editJar', { ...form, rate: 3 })).status, 409);
+  assert.equal((await rates()).Camp, 5); assert.equal((await jar(f.mom, 'Camp', 1.5)).status, 200);
+  // Forms left open from before the update are refused, not saved without their interest.
+  const { rates: gone, ...before } = kid({ name: 'Ben', username: 'ben', rate: 3 }); assert.equal((await f.mom.act('addChild', before)).status, 409); assert.equal(await edit({ rate: 3 }), 409);
   for (const j of ['spend', 'save', 'give', key.Camp, key.Clothes, key.Mowing]) await f.mom.act('add', { child: f.m, amount: 10000, jar: j });
   const was = (await S()).bal; at(f, '2027-01-01T00:01:00'); f.app.tick(); f.app.tick(); const now = (await S()).bal;
   assert.deepEqual(Object.fromEntries(Object.entries(key).map(([n, k]) => [n, now[k] - was[k]])), { Spend: 50, Save: was.save * 0.05, Give: 0, Camp: 150, Clothes: 0, Mowing: 1000 });
@@ -2011,4 +2017,11 @@ test('upgrading keeps what every jar earned', () => {
   assert.deepEqual(db.prepare('SELECT child, key, rate FROM jars ORDER BY rowid').all().map((r) => [r.child, r.key, r.rate]), [[2, 'spend', 0], [2, 'save', 1.25], [2, 'give', 0], [2, 'jar4', 1.25], [2, 'jar5', 0], [3, 'save', 0]]);
   assert.deepEqual({ ...db.prepare('SELECT allowance, weekday, next_allowance, next_interest FROM plans WHERE child = 2').get() }, { allowance: 500, weekday: 6, next_allowance: '2027-01-02', next_interest: '2027-01-01' });
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok'); db.close(); rmSync(dir, { recursive: true, force: true });
+});
+
+test('everything the app sends is marked as its own', async () => {
+  const f = await family(), cookie = await (async () => { const r = await fetch(f.base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'pat', password: PW }) }); assert.equal(r.headers.get('x-dimbledime'), '1'); return r.headers.get('set-cookie').split(';')[0]; })();
+  const post = (path, body) => fetch(f.base + path, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body });
+  for (const r of [await fetch(f.base + '/api/state'), await fetch(f.base + '/api/history', { headers: { cookie } }), await fetch(f.base + '/api/nope'), await post('/api/act', '{}'), await post('/api/act', 'not json'), await post('/api/backup', JSON.stringify({ password: PW })), await post('/api/backup', JSON.stringify({ password: 'wrong' })), await fetch(f.base + '/oauth/authorize')]) { assert.equal(r.headers.get('x-dimbledime'), '1', r.url + ' ' + r.status); await r.arrayBuffer(); }
+  await f.app.close();
 });

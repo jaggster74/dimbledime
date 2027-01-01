@@ -15,6 +15,8 @@ The version you have is at the bottom of **Settings** in the app. In versions be
 - After this update every jar earns what it did before, until you change it. Spend, Give and side-hustle jars can now earn interest too, and start at 0.
 - Interest doesn't count as money a side hustle made.
 - AI assistants see the interest of each jar, instead of one rate for savings.
+- The app no longer trusts any answer that Dimbledime itself didn't send, so a message from a proxy can't pass for a saved change or a backup.
+- If two parents change the same jar at once, the second is asked to open it again.
 
 ## 0.10.1 (2026-12-31)
 

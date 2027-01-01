@@ -35,11 +35,8 @@ async function call(path, data, file) {
     }
     unreachable(LOST, data);
   }
-  // The app itself always answers in JSON, apart from downloads, which are never a web page. Anything else came from
-  // something in front of it, even with a status that says all is well.
-  const type = r.headers.get('content-type') ?? '';
-  if (isDown(r) && r.status !== 503) unreachable(DOWN, data); // never the app's own, even in JSON
-  if (!/json/.test(type) && !(file && r.ok && !/html/.test(type))) unreachable(isDown(r) ? DOWN : LOST, data);
+  // The app marks everything it sends. Anything else came from something in front of it, whatever it looks like.
+  if (!r.headers.has('x-dimbledime')) unreachable(isDown(r) ? DOWN : LOST, data);
   if (file && r.ok) return $('off').hidden = true, { name: /filename="([^"]+)"/.exec(r.headers.get('content-disposition'))?.[1] ?? 'dimbledime', blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
   const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
   $('off').hidden = true;
@@ -340,7 +337,7 @@ const A = {
   editjar(i) {
     const [c, key] = i.split(':'), k = kid(c), j = k.jars.find((x) => x.key === key);
     const P = S.me.role === 'parent';
-    open(`Change ${j.name}`, inp('name', 'Name', j.name, 'maxlength="24" autocomplete="off"') + colors(j.color) + (P ? inp('rate', 'Monthly interest, % (0 for none)', j.rate, num) : '') + (FIRST.includes(key) ? '' : `<p style="margin-top:14px">${btn('closejar', i, 'Close this jar')}</p>`), 'Save', () => act('editJar', { child: +c, jar: key, name: val('name'), color: val('color'), ...(P && pc('rate') !== j.rate && { rate: pc('rate') }) }, 'Saved'));
+    open(`Change ${j.name}`, inp('name', 'Name', j.name, 'maxlength="24" autocomplete="off"') + colors(j.color) + (P ? inp('rate', 'Monthly interest, % (0 for none)', j.rate, num) : '') + (FIRST.includes(key) ? '' : `<p style="margin-top:14px">${btn('closejar', i, 'Close this jar')}</p>`), 'Save', () => act('editJar', { child: +c, jar: key, seen: { name: j.name, color: j.color, rate: j.rate }, name: val('name'), color: val('color'), ...(P && pc('rate') !== j.rate && { rate: pc('rate') }) }, 'Saved'));
   },
   closejar(i) { const [c, key] = i.split(':'), j = kid(c).jars.find((x) => x.key === key); $('dlg').close(); open(`Close ${j.name}?`, '<p>Its history is kept. The jar has to be empty first, so move any money out.</p>', 'Close jar', () => act('closeJar', { child: +c, jar: key }, 'Jar closed')); },
   finish: (i) => act('finishChore', chosen(i), 'Nice work. Waiting for a parent.'),

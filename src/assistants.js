@@ -121,8 +121,9 @@ export class Assistants {
     if (!to) no('This link is not valid. Start again from the assistant.');
     if (q.response_type !== 'code' || q.code_challenge_method !== 'S256' || !/^[\w-]{43}$/.test(q.code_challenge ?? '')) no("This assistant doesn't sign in the way Dimbledime needs.");
     if (q.resource && ![`${base}/mcp`, `${base}/mcp/`, base, `${base}/`].includes(q.resource)) no('This link is for a different app. Start again from the assistant.');
-    const app = to.href === CURSOR, known = app ? 'Grok Bot or Cursor' : KNOWN.find(([, is]) => to.protocol === 'https:' && is(to))?.[0] ?? null, here = loopback(to);
-    return { client: c, to, known, here, name: known ?? (c.name || (here ? 'Program' : to.hostname)).slice(0, 30), site: here ? 'this computer' : app ? 'the Cursor app' : to.hostname };
+    // Any program on a device can claim an app address, so the page warns about that one instead of calling it known.
+    const app = to.href === CURSOR, known = KNOWN.find(([, is]) => to.protocol === 'https:' && is(to))?.[0] ?? null, here = loopback(to);
+    return { client: c, to, known, here, app, name: known ?? (c.name || (here ? 'Program' : to.hostname)).slice(0, 30), site: here ? 'this computer' : app ? 'the Cursor app' : to.hostname };
   }
   // The reset command runs on its own, so it can't clear codes held here. A code only counts while the password it was
   // approved with is still the password.

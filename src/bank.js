@@ -380,6 +380,8 @@ export class Bank {
     }
   }
   plan(a) {
+    // Forms from before each jar had its own interest. Saving one would lose what was typed.
+    if (a.rate !== undefined) no('Dimbledime was updated while this was open. Close it, reload the page and try again.', 409);
     if (!Number.isInteger(a.weekday) || a.weekday < 0 || a.weekday > 6) no('Pick a day.');
     const debt = a.debt ?? 0, debtRate = a.debtRate ?? 0;
     if (typeof debtRate !== 'number' || !(debtRate >= 0 && debtRate <= 100)) no('Interest on money owed must be between 0 and 100%.');
@@ -467,6 +469,8 @@ const ACTIONS = {
     if (me.role === 'child' && FIRST.some(([key]) => key === j.key)) no('Only a parent can change that jar.', 403);
     if (b.jars(k.id).some((x) => x.key !== j.key && x.name.toLowerCase() === name.toLowerCase())) no('There is already a jar with that name.', 409);
     if (a.rate !== undefined && me.role !== 'parent') no('Only a parent can set interest.', 403);
+    // The form says what it started from, so it can't undo a change someone made meanwhile.
+    if ((a.seen !== undefined || a.rate !== undefined) && ['name', 'color', 'rate'].some((x) => a.seen?.[x] !== j[x])) no(`${j.name} changed since you opened this. Close it and open it again.`, 409);
     b.run('UPDATE jars SET name = ?, color = ? WHERE child = ? AND key = ?', name, color(a.color), k.id, j.key);
     if (a.rate !== undefined) b.setRates(k.id, { [j.key]: a.rate });
   } },

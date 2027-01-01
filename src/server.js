@@ -15,6 +15,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const HEADERS = {
   'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+  'X-Dimbledime': '1', // how the app's pages know an answer is ours, and not from a proxy in front of us
 };
 
 function loadFiles(dir = PUBLIC, base = '/') {
@@ -208,7 +209,7 @@ export function createApp({ dataDir, clock, log = console.log, publicUrl = '', s
     // Connecting and changing AI assistants. Parents only, and anything that gives access asks for the password again.
     if (url.pathname.startsWith('/api/assistants/')) {
       if (me.role !== 'parent') throw new Problem('Only a parent can do that.', 403);
-      if (route === 'GET /api/assistants/ask') { const x = helpers.asked(Object.fromEntries(url.searchParams), baseOf(req)); return send(res, 200, { name: x.name, known: x.known, here: x.here, site: x.site, kids: bank.state(me, 1).kids.map((k) => ({ id: k.id, name: k.name })), me: me.name }); }
+      if (route === 'GET /api/assistants/ask') { const x = helpers.asked(Object.fromEntries(url.searchParams), baseOf(req)); return send(res, 200, { name: x.name, known: x.known, here: x.here, app: x.app, site: x.site, kids: bank.state(me, 1).kids.map((k) => ({ id: k.id, name: k.name })), me: me.name }); }
       const a = await body(req), gives = ['key', 'approve', 'change'].includes(url.pathname.slice(16)); let out = {};
       if (gives) { ownTry(me); if (!(await slow(() => checkOwn(me, a.password)))) throw new Problem("That password isn't right.", 403); }
       if (!sessionUser(db, token)) throw new Problem('Please sign in.', 401);
