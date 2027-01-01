@@ -30,7 +30,7 @@ for (const f of ['bank', 'db']) writeFileSync(at(`site/src/${f}.js`), swap(read(
 for (const f of ['demo.js', 'family.js', 'node.js']) cpSync(at(f), at(`site/${f}`));
 // The app's own pages, without the part that keeps a copy on the device.
 writeFileSync(at('site/app.js'), swap(read('../public/app.js'), /^if \(window\.isSecureContext\).*$/gm, ''));
-for (const f of ['choices.js', 'import.js', 'favicon-48.png', 'icon-192.png']) cpSync(at(`../public/${f}`), at(`site/${f}`));
+for (const f of ['choices.js', 'import.js', 'news.js', 'favicon-48.png', 'icon-192.png']) cpSync(at(`../public/${f}`), at(`site/${f}`));
 cpSync(at('../public/fonts'), at('site/fonts'), { recursive: true });
 writeFileSync(at('site/style.css'), swap(read('../public/style.css'), 'url(/fonts/', 'url(fonts/'));
 const html = read('../public/index.html'), body = html.slice(html.indexOf('<body>') + 6, html.indexOf('<script src'));

@@ -2,7 +2,13 @@
 
 What changed in each version of Dimbledime, newest first. Dates are when the version was finished.
 
-The version you have is at the bottom of **Settings** in the app. In versions before 0.6.0, open `package.json` in your Dimbledime folder and look for `version`. To get a newer one, follow [Update](docs/care.md#update).
+The version you have is at the bottom of **Settings** in the app, and the main changes are there under **What's new**. In versions before 0.6.0, open `package.json` in your Dimbledime folder and look for `version`. To get a newer one, follow [Update](docs/care.md#update).
+
+## 0.13.0 (2027-01-01)
+
+**New**
+
+- **What's new,** in **Settings**, shows the main changes in each version. Children see only the ones that matter to them.
 
 ## 0.12.0 (2027-01-01)
 
