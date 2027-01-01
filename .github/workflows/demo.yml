@@ -10,6 +10,7 @@ concurrency:
   group: demo
 jobs:
   build:
+    if: github.actor == github.repository_owner # only the owner can start this
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -2053,3 +2053,17 @@ test('the page accepts only real answers from the app', async () => {
   // Cloudflare Access wants a new sign-in.
   await assert.rejects(save((path) => { if (path === '/health') return { type: 'opaqueredirect' }; throw new TypeError('redirect'); }), /sign-in expired/);
 });
+
+// Runs the page's own load() with one person after another signed in, as when another tab changes who it is.
+test('the page drops everything the last person had open when someone else signs in', async () => {
+  const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), part = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); assert.ok(i >= 0 && j > i, a); return src.slice(i, j); };
+  const els = {}, $ = (i) => (els[i] ??= { open: false, close() { this.open = false; } }); let now, drawn;
+  const page = new Function('$', 'call', 'draw', `let S = null, J = null, I = null, only = 0, limit = 60, tab = 'home', submit = null, live = null; const unfolded = new Set(), newer = () => {}, listen = () => {}, fetchJar = async () => {};
+    ${part('// Someone else is signed in now', '// The server was updated while')}
+    return { load, use: () => { J = { c: 1 }; I = {}; only = 2; limit = 260; tab = 'log'; submit = () => {}; unfolded.add('ai'); }, left: () => ({ J, I, only, limit, tab, submit, open: unfolded.size }) };`)($, async () => now, () => { drawn = true; });
+  const pat = { me: { id: 1, role: 'parent' } }, maya = { me: { id: 2, role: 'child' } }, fresh = { J: null, I: null, only: 0, limit: 60, tab: 'home', submit: null, open: 0 };
+  const show = () => { page.use(); $('dlg').open = true; $('dt').textContent = 'Jeans'; $('fields').innerHTML = $('main').innerHTML = 'Leo, $18.99'; $('toast').textContent = 'Approved'; $('err').textContent = ''; };
+  const kept = () => [$('dlg').open, $('dt').textContent, $('fields').innerHTML, $('main').innerHTML, $('toast').textContent];
+  now = pat; await page.load(); show(); await page.load(); assert.equal($('dlg').open, true); assert.equal(page.left().tab, 'log'); // the same person keeps their place
+  for (const next of [maya, pat, { setup: false }, maya]) { now = next; drawn = false; await page.load(); assert.deepEqual(kept(), [false, '', '', '', '']); assert.deepEqual(page.left(), fresh); assert.ok(drawn); show(); }
+});

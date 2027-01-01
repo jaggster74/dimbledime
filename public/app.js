@@ -42,7 +42,7 @@ async function call(path, data, file) {
   if (r.ok && file && name) return $('off').hidden = true, { name, blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
   const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
   $('off').hidden = true;
-  if (r.status === 401 && S?.me) { S = {}; $('dlg').close(); setTimeout(load); }
+  if (r.status === 401 && S?.me) { S = {}; forget(); setTimeout(load); }
   if (!r.ok || v.error) throw Object.assign(new Error(v.error || 'Something went wrong.'), { status: r.status });
   return v;
 }
@@ -66,15 +66,19 @@ async function download(path, data) {
   say(`Downloaded ${name}`);
 }
 const typing = () => [...document.querySelectorAll('#gate input')].some((i) => i.value);
+// Someone else is signed in now, perhaps from another tab. Drop everything the last person had open.
+function forget() {
+  J = I = submit = null; only = 0; limit = 60; tab = 'home'; unfolded.clear();
+  $('dlg').close(); $('dt').textContent = $('err').textContent = $('toast').textContent = ''; $('fields').innerHTML = $('main').innerHTML = '';
+}
 let turn = 0;
 async function load() {
   const mine = ++turn;
   let v; try { v = await call('/api/state?limit=' + limit); } catch { return; }
   if (mine !== turn) return;
   const was = S?.me?.id; S = v;
-  if (S.me?.id !== was || !S.me) J = null;
+  if (S.me?.id !== was) forget();
   if (J) { try { await fetchJar(); } catch { J = null; } if (mine !== turn) return; }
-  if (S.me?.id !== was || !S.me) tab = 'home';
   if (S.me) listen(); else { live?.close(); live = null; }
   draw(); newer();
 }
@@ -211,7 +215,7 @@ function activity(P) {
   for (const g of rows) {
     const sum = sumOf(g), jar = g.parts.length === 1 ? esc(g.parts[0].jar) : `${g.parts.length} jars`;
     if (month(g.day) !== at) h += `${at ? '</div>' : ''}<h2>${at = month(g.day)}</h2><div>`;
-    h += `<div class="row"><button type="button" class="ln" data-a="entry" data-id="${esc(g.grp)}"><span class="grow"><b>${esc(g.note)}</b><small>${P && !only ? esc(kid(g.child).name) + ', ' : ''}${jar}${g.day === S.today ? '' : ', ' + nice(g.day)}${g.undone ? ' (reversed)' : ''}</small>${g.thanks.length ? `<small class="ty">${g.thanks.map((t) => (t.id === S.me.id ? 'You' : esc(t.name))).join(' and ')} said thanks</small>` : ''}</span><span class="amt${sum > 0 ? ' in' : ''}">${plus(sum)}</span></button>${!P && !g.undone && !g.reverses ? replies(g, sum) : ''}</div>`;
+    h += `<div class="row"><button type="button" class="ln" data-a="entry" data-id="${esc(g.grp)}:${g.child}"><span class="grow"><b>${esc(g.note)}</b><small>${P && !only ? esc(kid(g.child).name) + ', ' : ''}${jar}${g.day === S.today ? '' : ', ' + nice(g.day)}${g.undone ? ' (reversed)' : ''}</small>${g.thanks.length ? `<small class="ty">${g.thanks.map((t) => (t.id === S.me.id ? 'You' : esc(t.name))).join(' and ')} said thanks</small>` : ''}</span><span class="amt${sum > 0 ? ' in' : ''}">${plus(sum)}</span></button>${!P && !g.undone && !g.reverses ? replies(g, sum) : ''}</div>`;
   }
   return h ? h + '</div>' : '<p class="soft" style="margin-top:20px">Nothing yet.</p>';
 }
@@ -326,8 +330,9 @@ const A = {
   choremenu(i) { const c = S.chores.find((x) => x.id === +i); menu(c.title, [['miss', i, 'Mark as missed', 'You choose whether it costs anything'], S.plans.some((p) => p.id === c.chore) && ['editchore', c.chore, 'Edit this chore', 'Pay, days and whose turn it is']]); },
   kidset(i) { const k = kid(i); menu(k.name, [['archive', i, 'Archive', 'Stops their allowance and signs them out. You can undo it.']]); },
   parentmenu(i) { menu(S.parents.find((p) => p.id === +i).name, [['archparent', i, 'Archive', 'Signs them out. You can undo it.']]); },
-  entry(g) {
-    const e = S.log.find((x) => x.grp === g), P = S.me.role === 'parent', sum = sumOf(e);
+  entry(i) {
+    // A payment between two children is one group with an entry for each, so look for this child's.
+    const [g, c] = i.split(':'), e = S.log.find((x) => x.grp === g && x.child === +c), P = S.me.role === 'parent', sum = sumOf(e);
     menu(e.note, [P && !e.reverses && !e.undone && e.kind !== 'import move' && ['undo', g, 'Undo this', 'Adds a matching opposite entry. Nothing is erased.']], `<p class="sumup amt">${plus(sum)}</p><p class="mid soft">${P ? esc(kid(e.child).name) + ', ' : ''}${nice(e.day)}, ${e.day.slice(0, 4)}${e.undone ? ' (reversed)' : ''}</p>${e.parts.map((x) => `<div class="row"><span class="grow">${esc(x.jar)}</span><span class="amt">${plus(x.amount)}</span></div>`).join('')}${e.assistant ? `<p class="soft" style="margin-top:8px">Through ${esc(e.assistant)}</p>` : ''}`);
   },
   okall() {
@@ -448,8 +453,8 @@ const A = {
   endbot(i) { const b = S.assistants.list.find((x) => x.id === +i); open(`Disconnect ${b.name}?`, '<p>It stops working right away, and anything it asked for that is still waiting is dropped. Chores it marked done still wait for you. What it already did stays in the history, and what it saw may stay in that company\'s chat history.</p>', 'Disconnect', async () => { await call('/api/assistants/end', { id: +i }); await load(); say('Disconnected'); }); },
   newkey() {
     open('Make a key', '<p>For tools that ask for a key, such as Claude Code, Grok Build or Antigravity. Anyone who has the key can use it, so treat it like a password.</p>' + choices(S.kids) + secret('cur', 'Your password', 'current-password'), 'Make key', async () => {
-      const { key } = await call('/api/assistants/key', { ...picked(), password: $('f-cur').value }); await load();
-      setTimeout(() => { open('Copy this key now', `<p>It won't be shown again. Send it as <b>Authorization: Bearer</b>, a space, then the key, to this address:</p><p style="margin-top:8px"><code>${esc(S.assistants.address)}</code></p>${inp('key', 'Key', key, 'readonly')}`, 'Copy key', () => copy(key)); });
+      const me = S.me.id, { key } = await call('/api/assistants/key', { ...picked(), password: $('f-cur').value }); await load();
+      setTimeout(() => { if (S.me?.id === me) open('Copy this key now', `<p>It won't be shown again. Send it as <b>Authorization: Bearer</b>, a space, then the key, to this address:</p><p style="margin-top:8px"><code>${esc(S.assistants.address)}</code></p>${inp('key', 'Key', key, 'readonly')}`, 'Copy key', () => copy(key)); });
     }); watchChoices();
   },
   history: () => download('/api/history'),
@@ -551,6 +556,7 @@ async function runImport(dry) {
       I.sent = accounts; I.rows = rows;
     }
     const v = await call('/api/import', { file: I.file, accounts: I.sent, rows: I.rows, dry });
+    if (!I) return; // someone else signed in meanwhile
     if (dry) { I.result = v; I.step = 'check'; importer(); } else { I = null; tab = 'home'; await load(); say(`${plural(v.added)} imported`); }
     scrollTo(0, 0);
   } catch (x) { if ($('ierr')) $('ierr').textContent = x.message; else say(x.message); }

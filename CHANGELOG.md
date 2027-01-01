@@ -24,6 +24,10 @@ The version you have is at the bottom of **Settings** in the app. In versions be
 - Forms open at the bottom of the screen on phones, and you tap a color to pick it.
 - The README is shorter. Details for servers moved to [their own guide](docs/server.md).
 
+**Fixed**
+
+- On a shared device with two tabs open, a form or list a parent had left open could stay on screen after a child signed in from the other tab. Now everything closes when the signed-in person changes.
+
 Nothing about your records or the database changes.
 
 ## 0.11.0 (2026-12-31)
