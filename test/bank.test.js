@@ -2105,6 +2105,6 @@ test('work one person started is never done or answered as the next', async () =
 test("What's new covers every version, newest first", async () => {
   const { NEWS } = await import('../public/news.js'), read = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8'), log = [...read('CHANGELOG.md').matchAll(/^## (\S+) \((\d{4}-\d\d-\d\d)\)/gm)].map((m) => [m[1], m[2]]);
   assert.equal(NEWS[0].v, JSON.parse(read('package.json')).version); assert.equal(log[0][0], NEWS[0].v); // a new version can't ship without its line
-  const at = NEWS.map((n) => log.findIndex(([v, d]) => v === n.v && d === n.day)); assert.ok(!at.includes(-1)); assert.deepEqual(at, [...at].sort((a, b) => a - b));
+  assert.deepEqual(NEWS.map((n) => [n.v, n.day]), log); // the same releases in the same order, with none missing or repeated
   for (const n of NEWS) { assert.ok(n.title && n.title.length <= 30, n.v); const is = [...(n.all ?? []), ...(n.parents ?? [])]; assert.ok(is.length && is.every((t) => t.length <= 100), n.v); }
 });

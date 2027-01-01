@@ -172,7 +172,7 @@ The first public version.
 - **Spending jars** for things like clothes, which don't earn interest.
 - **Ask for money.** Children can ask a brother, sister or parent, and parents can ask children. The other person taps Pay or No thanks.
 - **Split a cost** between several people.
-- **Say thanks** for money received, and **Pay again** with one tap.
+- **Say thanks** for money received, and **Pay again** to start the same payment.
 - **Reminders.** One a day for each unanswered ask.
 - The app's version is shown at the bottom of **Settings**.
 

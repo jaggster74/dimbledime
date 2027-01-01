@@ -10,7 +10,9 @@ export const NEWS = [
   { v: '0.8.1', day: '2026-12-29', title: 'Small fixes', parents: ['The first public version.'] },
   { v: '0.8.0', day: '2026-12-24', title: 'Jar history and borrowing', all: ['Tap a jar to see what went in and out.', 'See what you would owe before you spend more than you have.'], parents: ["Let a child's Spend jar go below zero, with a limit and interest."] },
   { v: '0.7.0', day: '2026-12-24', title: 'Better chores', all: ['Take turns on chores, and see which ones are yours next.'], parents: ['Chores can repeat on certain days, every month, in season, or when needed.', 'You decide what happens when a chore is missed.'] },
-  { v: '0.6.0', day: '2026-12-23', title: 'Paying each other', all: ['Send money, ask for money and split a cost.', 'Say thanks, or pay the same again with one tap.', 'Add your own jars, with a goal or for a side hustle.', 'The coin in a wizard hat.'], parents: ['Import your history from FamZoo or a spreadsheet.', 'Monthly allowances.'] },
+  { v: '0.6.0', day: '2026-12-23', title: 'Paying each other', all: ['Send money, ask for money and split a cost.', 'Say thanks, or start the same payment again.', 'Add your own jars, with a goal or for a side hustle.', 'The coin in a wizard hat.'], parents: ['Import your history from FamZoo or a spreadsheet.', 'Monthly allowances.'] },
   { v: '0.4.2', day: '2026-12-22', title: 'Away from home', parents: ['Use it away from home through Cloudflare, with no open ports.', 'Stronger sign-in protection.'] },
+  { v: '0.4.1', day: '2026-12-22', title: 'Safer sign-in', parents: ["A stranger's wrong guesses can't block sign-in for everyone."] },
+  { v: '0.4.0', day: '2026-12-22', title: 'Managing parents', parents: ['Archive a parent, and bring them back later.', 'Resetting a password also unlocks the account.'] },
   { v: '0.3.0', day: '2026-12-22', title: 'The first Dimbledime', all: ['Spend, Save and Give jars, allowances, chores and goals.'] },
 ];
