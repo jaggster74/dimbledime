@@ -48,8 +48,8 @@ export class Bank {
 
   child(v) { return this.one("SELECT u.id, u.name, u.username, p.* FROM users u JOIN plans p ON p.child = u.id WHERE u.id = ? AND u.role = 'child' AND u.active = 1", id(v)) || no('Child not found.', 404); }
   balance(child, j) { return this.one('SELECT COALESCE(SUM(amount),0) AS b FROM ledger WHERE child = ? AND jar = ?', child, j).b; }
-  jars(child) { return this.all("SELECT key, name, color, kind, pct FROM jars WHERE child = ? AND active = 1 ORDER BY rowid", child); }
-  jar(child, key) { return (typeof key === 'string' && this.one('SELECT key, name, color, kind, pct FROM jars WHERE child = ? AND key = ? AND active = 1', child, key)) || no('Pick a jar.'); }
+  jars(child) { return this.all("SELECT key, name, color, kind, pct, rate FROM jars WHERE child = ? AND active = 1 ORDER BY rowid", child); }
+  jar(child, key) { return (typeof key === 'string' && this.one('SELECT key, name, color, kind, pct, rate FROM jars WHERE child = ? AND key = ? AND active = 1', child, key)) || no('Pick a jar.'); }
   // Only Spend can go below zero, and only as far as a parent allows. Moving money to another jar never borrows,
   // or a child could earn savings interest on money they owe.
   // An undo can always go back to where the jar was before the entry, so a mistake can be fixed even when the child owes
@@ -103,7 +103,7 @@ export class Bank {
           const interest = p.next_interest <= p.next_allowance, day = interest ? p.next_interest : p.next_allowance;
           if (day > today) break;
           if (interest) {
-            const parts = Object.fromEntries(this.jars(child).filter((j) => j.kind === 'save').map((j) => [j.key, percent(Math.max(0, this.balance(child, j.key)), p.rate)]));
+            const parts = Object.fromEntries(this.jars(child).map((j) => [j.key, percent(Math.max(0, this.balance(child, j.key)), j.rate)]));
             this.post(child, parts, 'Interest from parents', 'interest', { day, key: `interest:${child}:${day}` });
             // Charged on what is owed that day. It can go past the limit, which only stops new spending.
             this.post(child, { spend: -percent(Math.max(0, -this.balance(child, 'spend')), p.debt_rate) }, 'Interest on money owed', 'debt', { day, key: `debt:${child}:${day}` });
@@ -224,7 +224,7 @@ export class Bank {
   // What one signed-in person may see. Children only ever get their own records.
   state(me, limit = 60) {
     const parent = me.role === 'parent', mine = parent ? '' : ' AND x.child = ' + Number(me.id);
-    const kids = this.all(`SELECT u.id, u.name, u.username, x.allowance, x.weekday, x.monthly, x.rate, x.debt, x.debt_rate AS debtRate, x.next_allowance AS next FROM users u JOIN plans x ON x.child = u.id WHERE u.active = 1${mine} ORDER BY u.id`)
+    const kids = this.all(`SELECT u.id, u.name, u.username, x.allowance, x.weekday, x.monthly, x.debt, x.debt_rate AS debtRate, x.next_allowance AS next FROM users u JOIN plans x ON x.child = u.id WHERE u.active = 1${mine} ORDER BY u.id`)
       .map((k) => {
         const jars = this.jars(k.id).map((j) => (j.kind === 'hustle' ? { ...j, ...this.hustle(k.id, j.key) } : j));
         return { ...k, ...(parent && { seen: this.seenChild(k.id) }), jars, split: Object.fromEntries(jars.filter((j) => j.kind !== 'hustle').map((j) => [j.key, j.pct])), bal: Object.fromEntries(jars.map((j) => [j.key, this.balance(k.id, j.key)])) };
@@ -254,7 +254,7 @@ export class Bank {
   }
 
   // What the Edit form for a child was filled in from.
-  seenChild(c) { return JSON.stringify([this.one('SELECT u.name, p.allowance, p.weekday, p.monthly, p.rate, p.debt, p.debt_rate FROM users u JOIN plans p ON p.child = u.id WHERE u.id = ?', c), this.jars(c).filter((j) => j.kind !== 'hustle').map((j) => [j.key, j.pct])]); }
+  seenChild(c) { return JSON.stringify([this.one('SELECT u.name, p.allowance, p.weekday, p.monthly, p.debt, p.debt_rate FROM users u JOIN plans p ON p.child = u.id WHERE u.id = ?', c), this.jars(c).map((j) => [j.key, j.pct, j.rate])]); }
 
   // Everything that went in or out of one jar, newest first, with the balance after each entry.
   jarLog(me, a) {
@@ -266,9 +266,9 @@ export class Bank {
     return { child: k.id, jar, show, balance: this.balance(k.id, jar.key), month: { came: m.came, went: m.went }, rows: rows.slice(0, n).map((r) => ({ ...r, undone: !!r.undone })), more: rows.length > n };
   }
 
-  // A side-hustle jar's own totals. Moves between jars and undone entries don't count.
+  // A side-hustle jar's own totals. Moves between jars, interest and undone entries don't count.
   hustle(child, key) {
-    const r = this.one("SELECT COALESCE(SUM(CASE WHEN amount > 0 THEN amount END),0) AS came, COALESCE(SUM(CASE WHEN amount < 0 THEN -amount END),0) AS went FROM ledger l WHERE child = ? AND jar = ? AND kind NOT IN ('move', 'import move') AND reverses IS NULL AND NOT EXISTS (SELECT 1 FROM ledger r WHERE r.reverses = l.grp) AND NOT EXISTS (SELECT 1 FROM imports i WHERE i.id = l.batch AND i.undone)", child, key);
+    const r = this.one("SELECT COALESCE(SUM(CASE WHEN amount > 0 THEN amount END),0) AS came, COALESCE(SUM(CASE WHEN amount < 0 THEN -amount END),0) AS went FROM ledger l WHERE child = ? AND jar = ? AND kind NOT IN ('move', 'import move', 'interest') AND reverses IS NULL AND NOT EXISTS (SELECT 1 FROM ledger r WHERE r.reverses = l.grp) AND NOT EXISTS (SELECT 1 FROM imports i WHERE i.id = l.batch AND i.undone)", child, key);
     return { came: r.came, went: r.went };
   }
 
@@ -369,12 +369,21 @@ export class Bank {
     if (Object.keys(s).some((k) => !keys.includes(k)) || v.some((n) => !Number.isInteger(n) || n < 0) || v.reduce((x, y) => x + y, 0) !== 100) no('The jars must add up to 100%.');
     return v;
   }
+  // Monthly interest for some or all of a child's jars. Any that aren't mentioned stay as they are.
+  setRates(child, rates = {}) {
+    const keys = this.jars(child).map((j) => j.key);
+    if (!rates || typeof rates !== 'object') no('Interest must be between 0 and 100%.');
+    for (const [key, r] of Object.entries(rates)) {
+      if (!keys.includes(key)) no('Pick a jar.');
+      if (typeof r !== 'number' || !(r >= 0 && r <= 100)) no('Interest must be between 0 and 100%.');
+      this.run('UPDATE jars SET rate = ? WHERE child = ? AND key = ?', r, child, key);
+    }
+  }
   plan(a) {
     if (!Number.isInteger(a.weekday) || a.weekday < 0 || a.weekday > 6) no('Pick a day.');
-    if (typeof a.rate !== 'number' || !(a.rate >= 0 && a.rate <= 100)) no('Interest must be between 0 and 100%.');
     const debt = a.debt ?? 0, debtRate = a.debtRate ?? 0;
     if (typeof debtRate !== 'number' || !(debtRate >= 0 && debtRate <= 100)) no('Interest on money owed must be between 0 and 100%.');
-    return [cents(a.allowance, 0), a.weekday, a.monthly ? 1 : 0, a.rate, cents(debt, 0), debtRate];
+    return [cents(a.allowance, 0), a.weekday, a.monthly ? 1 : 0, cents(debt, 0), debtRate];
   }
   addUser(role, a, pass) {
     const username = text(a.username, 'Username', 40);
@@ -447,13 +456,19 @@ const ACTIONS = {
     if (!['save', 'spend', 'hustle'].includes(a.kind)) no('Pick what the jar is for.');
     const n = b.one('SELECT COUNT(*) AS n FROM jars WHERE child = ?', k.id).n;
     if (n >= 200) no('Too many jars have been made.', 409);
-    b.run('INSERT INTO jars (child, key, name, color, kind) VALUES (?,?,?,?,?)', k.id, 'jar' + (n + 1), name, color(a.color), a.kind);
+    // A new savings jar starts with what Save earns. Others start with none. Only a parent can choose.
+    if (a.rate !== undefined && me.role !== 'parent') no('Only a parent can set interest.', 403);
+    const key = 'jar' + (n + 1);
+    b.run('INSERT INTO jars (child, key, name, color, kind, rate) VALUES (?,?,?,?,?,?)', k.id, key, name, color(a.color), a.kind, a.kind === 'save' ? have.find((j) => j.key === 'save').rate : 0);
+    if (a.rate !== undefined) b.setRates(k.id, { [key]: a.rate });
   } },
   editJar: { who: BOTH, run(b, me, a) {
     const k = own(b, me, a.child), j = b.jar(k.id, a.jar), name = text(a.name, 'Jar name', 24);
     if (me.role === 'child' && FIRST.some(([key]) => key === j.key)) no('Only a parent can change that jar.', 403);
     if (b.jars(k.id).some((x) => x.key !== j.key && x.name.toLowerCase() === name.toLowerCase())) no('There is already a jar with that name.', 409);
+    if (a.rate !== undefined && me.role !== 'parent') no('Only a parent can set interest.', 403);
     b.run('UPDATE jars SET name = ?, color = ? WHERE child = ? AND key = ?', name, color(a.color), k.id, j.key);
+    if (a.rate !== undefined) b.setRates(k.id, { [j.key]: a.rate });
   } },
   closeJar: { who: BOTH, run(b, me, a) {
     const k = own(b, me, a.child), j = b.jar(k.id, a.jar);
@@ -620,16 +635,18 @@ const ACTIONS = {
   } },
   addChild: { who: P, run(b, me, a, pass) { 
     const p = b.plan(a), s = b.shares(a, FIRST.map(([k]) => k)), c = b.addUser('child', a, pass), t = b.today();
-    b.run('INSERT INTO plans (child, allowance, weekday, monthly, rate, debt, debt_rate, next_allowance, next_interest) VALUES (?,?,?,?,?,?,?,?,?)', c, ...p, nextPay(t, a), nextMonth(t));
+    b.run('INSERT INTO plans (child, allowance, weekday, monthly, debt, debt_rate, next_allowance, next_interest) VALUES (?,?,?,?,?,?,?,?)', c, ...p, nextPay(t, a), nextMonth(t));
     FIRST.forEach(([key, name, col], i) => b.run('INSERT INTO jars (child, key, name, color, kind, pct) VALUES (?,?,?,?,?,?)', c, key, name, col, key, s[i]));
+    b.setRates(c, a.rates);
   } },
   editChild: { who: P, run(b, me, a, pass) {
     const k = b.child(a.child);
     if (a.seen !== b.seenChild(k.id)) no(`${k.name}'s settings changed since you opened this. Close it and open it again.`, 409);
     const p = b.plan(a), keys = b.jars(k.id).filter((j) => j.kind !== 'hustle').map((j) => j.key), s = b.shares(a, keys);
     b.run('UPDATE users SET name = ? WHERE id = ?', text(a.name, 'Name', 40), k.id);
-    b.run('UPDATE plans SET allowance=?, weekday=?, monthly=?, rate=?, debt=?, debt_rate=?, next_allowance=? WHERE child=?', ...p, p[2] === k.monthly && (p[2] || a.weekday === k.weekday) ? k.next_allowance : nextPay(b.today(), a), k.id);
+    b.run('UPDATE plans SET allowance=?, weekday=?, monthly=?, debt=?, debt_rate=?, next_allowance=? WHERE child=?', ...p, p[2] === k.monthly && (p[2] || a.weekday === k.weekday) ? k.next_allowance : nextPay(b.today(), a), k.id);
     keys.forEach((key, i) => b.run('UPDATE jars SET pct = ? WHERE child = ? AND key = ?', s[i], k.id, key));
+    b.setRates(k.id, a.rates);
     if (pass) { b.run('UPDATE users SET pass = ? WHERE id = ?', pass, k.id); endAllSessions(b.db, k.id); clearGuard(b.db, k.id); }
   } },
   // Their unfinished turns go to the next child, or wait for them to come back. Nothing late follows them. Finished

@@ -4,6 +4,18 @@ What changed in each version of Dimbledime, newest first. Dates are when the ver
 
 The version you have is at the bottom of **Settings** in the app. In versions before 0.6.0, open `package.json` in your Dimbledime folder and look for `version`. To get a newer one, follow [Update](docs/care.md#update).
 
+## 0.11.0 (2026-12-31)
+
+**New**
+
+- Each jar has its own monthly interest, for each child. Savings can earn more than the other jars, and a clothing budget can earn none. Tap a jar and choose **Rename or change**, or set them all in **Settings > Edit** beside the child.
+
+**Changed**
+
+- After this update every jar earns what it did before, until you change it. Spend, Give and side-hustle jars can now earn interest too, and start at 0.
+- Interest doesn't count as money a side hustle made.
+- AI assistants see the interest of each jar, instead of one rate for savings.
+
 ## 0.10.1 (2026-12-31)
 
 **New**

@@ -67,10 +67,10 @@ Don't ask for the setup code, passwords, PINs, tunnel tokens, one-time codes, ba
 
 ## What it can do
 
-- Each child has Spend, Save and Give jars and can add up to 12 in all: savings jars, which earn interest, and side-hustle jars, which stay out of the allowance split.
+- Each child has Spend, Save and Give jars and can add up to 12 in all: savings jars and side-hustle jars, which stay out of the allowance split.
 - A parent can let a child's Spend jar go below zero, up to a limit for each child, with its own monthly interest on what is owed, charged on the 1st. It's off by default. Other jars never go below zero.
 - Tapping a jar shows its own history with a running balance.
-- Allowances are paid weekly on a chosen day, or on the 1st of every month. Interest is monthly.
+- Allowances are paid weekly on a chosen day, or on the 1st of every month. Interest is monthly, and a parent sets it for each jar. New savings jars start with the Save jar's rate, and others with none.
 - Children can pay each other or a parent. Up to a daily limit, $10 unless changed, it needs no approval.
 - Requests: ask to spend, pay me back, and money I earned. A parent can approve all, approve part or decline, with a message.
 - Children can ask each other or a parent for money, and split a cost. Asking never moves money by itself.
