@@ -12,13 +12,16 @@ async function call(path, data) {
   if (!r.ok) throw new Error(v.error || 'Something went wrong.');
   return v;
 }
+// Another tab in this browser signed in or out, so start over as whoever that is.
+const tabs = new BroadcastChannel('dimbledime');
+tabs.onmessage = () => { main.innerHTML = ''; location.reload(); };
 const secret = (l) => `<label for="pw">${l}</label><input id="pw" type="password" autocomplete="current-password">`;
 function form(html, ok, fn, extra = '') {
   main.innerHTML = `<form class="sign" style="padding-bottom:40px" novalidate>${html}<p class="err" id="err" role="alert"></p><button class="go">${ok}</button>${extra}</form>`;
   main.querySelector('form').onsubmit = async (e) => { e.preventDefault(); const b = e.target.querySelector('.go'); b.disabled = true; $('err').textContent = ''; try { await fn(); } catch (x) { if ($('err')) $('err').textContent = x.message; } b.disabled = false; };
 }
 function signIn(why = '') {
-  form(`<p>${why || 'Sign in to Dimbledime as a parent to go on.'}</p><label for="user">Username</label><input id="user" autocomplete="username" autocapitalize="none" spellcheck="false">${secret('Password')}`, 'Sign in', async () => { const pw = $('pw').value; await call('/api/login', { username: $('user').value.trim(), password: pw }); typed = pw; await start(); });
+  form(`<p>${why || 'Sign in to Dimbledime as a parent to go on.'}</p><label for="user">Username</label><input id="user" autocomplete="username" autocapitalize="none" spellcheck="false">${secret('Password')}`, 'Sign in', async () => { const pw = $('pw').value; await call('/api/login', { username: $('user').value.trim(), password: pw }); tabs.postMessage(0); typed = pw; await start(); });
 }
 async function start() {
   const s = await call('/api/state?limit=1');

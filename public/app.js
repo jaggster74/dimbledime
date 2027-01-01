@@ -42,7 +42,7 @@ async function call(path, data, file) {
   if (r.ok && file && name) return $('off').hidden = true, { name, blob: await r.blob().catch(() => { throw new Error('The download was cut off. Try again.'); }) };
   const v = await r.json().catch(() => unreachable(LOST, data)); // cut off on the way
   $('off').hidden = true;
-  if (r.status === 401 && S?.me) { S = {}; forget(); setTimeout(load); }
+  if (r.status === 401 && S?.me) { gone(); setTimeout(load); }
   if (!r.ok || v.error) throw Object.assign(new Error(v.error || 'Something went wrong.'), { status: r.status });
   return v;
 }
@@ -66,12 +66,19 @@ async function download(path, data) {
   say(`Downloaded ${name}`);
 }
 const typing = () => [...document.querySelectorAll('#gate input')].some((i) => i.value);
-// Someone else is signed in now, perhaps from another tab. Drop everything the last person had open.
+// Drop everything the last person had open. Work that finishes later checks "people" to see whether it still belongs here.
+let people = 0;
 function forget() {
-  J = I = submit = null; only = 0; limit = 60; tab = 'home'; unfolded.clear();
-  $('dlg').close(); $('dt').textContent = $('err').textContent = $('toast').textContent = ''; $('fields').innerHTML = $('main').innerHTML = '';
+  people++; J = I = submit = null; only = 0; limit = 60; tab = 'home'; unfolded.clear();
+  $('dlg').close(); $('dt').textContent = $('err').textContent = $('toast').textContent = ''; $('fields').innerHTML = $('main').innerHTML = $('nav').innerHTML = ''; $('hero').innerHTML = '<h1>Dimbledime</h1>';
 }
 let turn = 0;
+// The account is changing. Blank the page at once, and keep it blank until the server says who is signed in.
+// An answer already on its way was for the last person, so a new turn makes load() ignore it.
+function gone() { turn++; S = null; live?.close(); live = null; forget(); }
+// Other tabs in this browser share the sign-in, so each tells the rest when it changes.
+const tabs = new BroadcastChannel('dimbledime');
+tabs.onmessage = () => { gone(); load(); };
 async function load() {
   const mine = ++turn;
   let v; try { v = await call('/api/state?limit=' + limit); } catch { return; }
@@ -226,6 +233,7 @@ const fold = (id, t, body, on) => `<details class="fold" data-fold="${id}"${on |
 document.addEventListener('toggle', (e) => { const f = e.target.dataset?.fold; if (f) unfolded[e.target.open ? 'add' : 'delete'](f); }, true);
 // Screens
 function draw() {
+  if (!S) return;
   if (!S.me) { I = null; return S.setup === undefined ? null : signIn(); }
   if (I) return; // don't wipe a half-finished import
   const P = S.me.role === 'parent', k = P ? null : S.kids[0];
@@ -299,7 +307,7 @@ function signIn() {
   $('main').innerHTML = `<form id="gate" class="sign" data-first="${first}" novalidate>${first ? inp('code', "Setup code from the server's log", '', 'autocomplete="off" autocapitalize="none"') + inp('name', 'Your first name', '', 'autocomplete="given-name"') : ''}${inp('username', 'Username', '', 'autocomplete="username" autocapitalize="none" spellcheck="false"')}${inp('password', first ? 'Password, at least 10 characters' : 'Password or PIN', '', `type="password" autocomplete="${first ? 'new' : 'current'}-password"`)}<p class="err" id="gateerr" role="alert"></p><button class="go">${first ? 'Create account' : 'Sign in'}</button></form>`;
   $('gate').onsubmit = async (e) => {
     e.preventDefault(); const b = e.target.querySelector('button'); b.disabled = true;
-    try { await call(first ? '/api/setup' : '/api/login', { ...(first && { code: val('code'), name: val('name') }), username: val('username'), password: $('f-password').value }); await load(); }
+    try { await call(first ? '/api/setup' : '/api/login', { ...(first && { code: val('code'), name: val('name') }), username: val('username'), password: $('f-password').value }); tabs.postMessage(0); await load(); }
     catch (x) { $('gateerr').textContent = x.message; }
     b.disabled = false;
   };
@@ -454,29 +462,30 @@ const A = {
   newkey() {
     open('Make a key', '<p>For tools that ask for a key, such as Claude Code, Grok Build or Antigravity. Anyone who has the key can use it, so treat it like a password.</p>' + choices(S.kids) + secret('cur', 'Your password', 'current-password'), 'Make key', async () => {
       const me = S.me.id, { key } = await call('/api/assistants/key', { ...picked(), password: $('f-cur').value }); await load();
-      setTimeout(() => { if (S.me?.id === me) open('Copy this key now', `<p>It won't be shown again. Send it as <b>Authorization: Bearer</b>, a space, then the key, to this address:</p><p style="margin-top:8px"><code>${esc(S.assistants.address)}</code></p>${inp('key', 'Key', key, 'readonly')}`, 'Copy key', () => copy(key)); });
+      setTimeout(() => { if (S?.me?.id === me) open('Copy this key now', `<p>It won't be shown again. Send it as <b>Authorization: Bearer</b>, a space, then the key, to this address:</p><p style="margin-top:8px"><code>${esc(S.assistants.address)}</code></p>${inp('key', 'Key', key, 'readonly')}`, 'Copy key', () => copy(key)); });
     }); watchChoices();
   },
   history: () => download('/api/history'),
   backup() { open('Download a full backup', `<p>It holds your family's names, history and settings, and everyone's passwords in scrambled form. Anyone with the file can read your records, so keep it private.</p>${secret('cur', 'Your password', 'current-password')}`, 'Download', async () => { await download('/api/backup', { password: $('f-cur').value }); await call('/api/backup/received', {}).catch(() => {}); }); },
   password() { open('Change password', secret('cur', 'Current password or PIN', 'current-password') + secret('pw', 'New password or PIN', 'new-password') + (S.assistants?.list.some((b) => b.mine) ? '<p class="soft" style="margin-top:10px">This also disconnects the AI assistants you connected.</p>' : ''), 'Change', async () => { await call('/api/password', { current: $('f-cur').value, password: $('f-pw').value }); say('Changed. Other devices were signed out.'); }); },
-  async logout() { await call('/api/logout', {}); await load(); },
+  async logout() { await call('/api/logout', {}); gone(); tabs.postMessage(0); await load(); },
 };
 // Importing: pick a file, match accounts to children and jars, check the result, then save.
 let I = null;
 const LABEL = { date: 'Date', note: 'Description', amount: 'Amount', credit: 'Money in', debit: 'Money out', balance: 'Balance', account: 'Account', person: 'Child or member', type: 'Type (credit or debit)', status: 'Status' };
 const plural = (n, w = 'entry', p = 'entries') => `${n} ${n === 1 ? w : p}`;
+// Reading a file or checking it can take a while. By then this import may be closed, or someone else signed in.
 async function readFiles(files) {
-  const tables = [];
+  const tables = [], mine = I;
   for (const f of files) {
     if (f.size > 8e6) throw new Error(`${f.name} is too big.`);
-    const t = await f.text();
+    const t = await f.text(); if (I !== mine) return false;
     if (/^(PK|%PDF|\s*<(!doctype|html|table))/i.test(t)) throw new Error(`${f.name} isn't a CSV file. Download it again and choose CSV.`);
     tables.push({ name: f.name, ...readTable(parseCsv(t)) });
   }
   if (tables.some((t) => t.head.join() !== tables[0].head.join())) throw new Error('Those files have different columns. Import them one at a time.');
   I = { step: 'match', file: files.length > 1 ? `${files.length} files` : files[0].name, head: tables[0].head, map: tables[0].map, body: tables.flatMap((t) => t.body), files: tables.flatMap((t) => t.body.map(() => t.name.replace(/\.\w+$/, ''))), pick: new Map() };
-  sortImport();
+  sortImport(); return true;
 }
 function sortImport() {
   Object.assign(I, readEntries(I));
@@ -526,7 +535,7 @@ function importer() {
 }
 document.addEventListener('change', async (e) => {
   const [, f, i] = /^f-(file|col|who|jar|name|end)-?(\w+)?$/.exec(e.target.id) ?? []; if (!I || !f || $('dlg').open) return;
-  if (f === 'file') { try { await readFiles([...e.target.files]); } catch (x) { $('ierr').textContent = x.message; return; } }
+  if (f === 'file') { const mine = I; try { if (!await readFiles([...e.target.files])) return; } catch (x) { if (I === mine) $('ierr').textContent = x.message; return; } }
   else if (f === 'col') { I.map[i] = +e.target.value; I.pick.clear(); sortImport(); }
   else {
     const p = I.pick.get(I.accounts[i].id);
@@ -542,6 +551,7 @@ document.addEventListener('change', async (e) => {
   importer(); $(e.target.id)?.focus();
 });
 async function runImport(dry) {
+  const mine = I;
   try {
     if (dry) {
       const accounts = [], rows = [];
@@ -555,24 +565,23 @@ async function runImport(dry) {
       if (!accounts.length) throw new Error('Pick a child for at least one account.');
       I.sent = accounts; I.rows = rows;
     }
-    const v = await call('/api/import', { file: I.file, accounts: I.sent, rows: I.rows, dry });
-    if (!I) return; // someone else signed in meanwhile
+    const v = await call('/api/import', { file: I.file, accounts: I.sent, rows: I.rows, dry }); if (I !== mine) return;
     if (dry) { I.result = v; I.step = 'check'; importer(); } else { I = null; tab = 'home'; await load(); say(`${plural(v.added)} imported`); }
     scrollTo(0, 0);
-  } catch (x) { if ($('ierr')) $('ierr').textContent = x.message; else say(x.message); }
+  } catch (x) { if (I !== mine) return; if ($('ierr')) $('ierr').textContent = x.message; else say(x.message); }
 }
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-a]'); if (!t) return;
   if (t.classList.contains('mi')) $('dlg').close();
-  t.disabled = true;
-  try { await A[t.dataset.a](t.dataset.id); } catch (x) { say(x.message); load(); }
+  t.disabled = true; const mine = people;
+  try { await A[t.dataset.a](t.dataset.id); } catch (x) { if (mine === people) { say(x.message); load(); } }
   t.disabled = false;
 });
 $('cancel').onclick = () => $('dlg').close();
 $('form').onsubmit = async (e) => {
   e.preventDefault(); if ($('ok').disabled) return;
-  $('ok').disabled = true; $('err').textContent = '';
-  try { await submit(); $('dlg').close(); } catch (x) { $('err').textContent = x.message; }
+  $('ok').disabled = true; $('err').textContent = ''; const mine = people;
+  try { await submit(); if (mine === people) $('dlg').close(); } catch (x) { if (mine === people) $('err').textContent = x.message; }
   $('ok').disabled = false;
 };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });

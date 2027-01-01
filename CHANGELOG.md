@@ -26,7 +26,7 @@ The version you have is at the bottom of **Settings** in the app. In versions be
 
 **Fixed**
 
-- On a shared device with two tabs open, a form or list a parent had left open could stay on screen after a child signed in from the other tab. Now everything closes when the signed-in person changes.
+- On a shared device with two tabs open, a form or list a parent had left open could stay on screen after a child signed in from the other tab. Now every tab clears itself right away when someone signs in or out.
 
 Nothing about your records or the database changes.
 

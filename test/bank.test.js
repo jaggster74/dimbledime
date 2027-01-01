@@ -2057,13 +2057,24 @@ test('the page accepts only real answers from the app', async () => {
 // Runs the page's own load() with one person after another signed in, as when another tab changes who it is.
 test('the page drops everything the last person had open when someone else signs in', async () => {
   const src = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), part = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); assert.ok(i >= 0 && j > i, a); return src.slice(i, j); };
-  const els = {}, $ = (i) => (els[i] ??= { open: false, close() { this.open = false; } }); let now, drawn;
-  const page = new Function('$', 'call', 'draw', `let S = null, J = null, I = null, only = 0, limit = 60, tab = 'home', submit = null, live = null; const unfolded = new Set(), newer = () => {}, listen = () => {}, fetchJar = async () => {};
-    ${part('// Someone else is signed in now', '// The server was updated while')}
-    return { load, use: () => { J = { c: 1 }; I = {}; only = 2; limit = 260; tab = 'log'; submit = () => {}; unfolded.add('ai'); }, left: () => ({ J, I, only, limit, tab, submit, open: unfolded.size }) };`)($, async () => now, () => { drawn = true; });
+  const els = {}, $ = (i) => (els[i] ??= { open: false, close() { this.open = false; } }); let now, drawn, tab;
+  const page = new Function('$', 'call', 'draw', 'BroadcastChannel', `let S = null, J = null, I = null, only = 0, limit = 60, tab = 'home', submit = null, live = null; const unfolded = new Set(), newer = () => {}, listen = () => {}, fetchJar = async () => {};
+    ${part('// Drop everything the last person had open', '// The server was updated while')}
+    ${part('async function readFiles', 'function sortImport')} const parseCsv = (t) => t, readTable = () => ({ head: [], map: {}, body: [] }), sortImport = () => {};
+    return { load, gone, readFiles, pick: () => { I = { step: 'pick' }; }, who: () => S?.me?.id, use: () => { J = { c: 1 }; I = {}; only = 2; limit = 260; tab = 'log'; submit = () => {}; unfolded.add('ai'); }, left: () => ({ J, I, only, limit, tab, submit, open: unfolded.size }) };`)($, () => now(), () => { drawn = true; }, class { constructor() { tab = this; } });
   const pat = { me: { id: 1, role: 'parent' } }, maya = { me: { id: 2, role: 'child' } }, fresh = { J: null, I: null, only: 0, limit: 60, tab: 'home', submit: null, open: 0 };
   const show = () => { page.use(); $('dlg').open = true; $('dt').textContent = 'Jeans'; $('fields').innerHTML = $('main').innerHTML = 'Leo, $18.99'; $('toast').textContent = 'Approved'; $('err').textContent = ''; };
   const kept = () => [$('dlg').open, $('dt').textContent, $('fields').innerHTML, $('main').innerHTML, $('toast').textContent];
-  now = pat; await page.load(); show(); await page.load(); assert.equal($('dlg').open, true); assert.equal(page.left().tab, 'log'); // the same person keeps their place
-  for (const next of [maya, pat, { setup: false }, maya]) { now = next; drawn = false; await page.load(); assert.deepEqual(kept(), [false, '', '', '', '']); assert.deepEqual(page.left(), fresh); assert.ok(drawn); show(); }
+  const as = (v) => { now = async () => v; }; as(pat); await page.load(); show(); await page.load(); assert.equal($('dlg').open, true); assert.equal(page.left().tab, 'log'); // the same person keeps their place
+  for (const next of [maya, pat, { setup: false }, maya]) { as(next); drawn = false; await page.load(); assert.deepEqual(kept(), [false, '', '', '', '']); assert.deepEqual(page.left(), fresh); assert.ok(drawn); show(); }
+  // Another tab changed the account, and the server can't be reached. Nothing of the last person's shows while waiting, or after.
+  as(pat); await page.load(); show(); $('nav').innerHTML = 'Home'; $('hero').innerHTML = 'You owe the kids $40.00'; now = async () => { throw new Error("Can't reach it"); };
+  tab.onmessage(); for (let i = 0; i < 3; i++) { assert.deepEqual(kept(), [false, '', '', '', '']); assert.deepEqual([$('nav').innerHTML, $('hero').innerHTML, page.who()], ['', '<h1>Dimbledime</h1>', undefined]); await page.load(); }
+  // An answer for the last person that was already on its way is ignored.
+  let late; now = () => new Promise((f) => { late = f; }); const waiting = page.load(); page.gone(); late(pat); await waiting; assert.equal(page.who(), undefined);
+  // A file the last person picked finishes loading after someone else signed in, or after they closed the import.
+  for (const leave of [async () => { as(maya); await page.load(); }, async () => page.pick()]) {
+    as(pat); await page.load(); page.pick(); let done; const reading = page.readFiles([{ name: 'a.csv', size: 9, text: () => new Promise((f) => { done = f; }) }]); await leave(); const before = page.left().I; done('Leo,18.99'); assert.equal(await reading, false); assert.equal(page.left().I, before);
+  }
+  as(pat); await page.load(); page.pick(); assert.equal(await page.readFiles([{ name: 'a.csv', size: 9, text: async () => 'x' }]), true); assert.equal(page.left().I.step, 'match');
 });
